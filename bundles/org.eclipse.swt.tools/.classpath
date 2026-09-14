@@ -7,5 +7,6 @@
 	<classpathentry kind="src" path="Mac Generation"/>
 	<classpathentry kind="src" path="Icon Exe"/>
 	<classpathentry kind="src" path="JavadocBasher"/>
+	<classpathentry kind="src" path="FFM-Generator"/>
 	<classpathentry kind="output" path="bin"/>
 </classpath>
