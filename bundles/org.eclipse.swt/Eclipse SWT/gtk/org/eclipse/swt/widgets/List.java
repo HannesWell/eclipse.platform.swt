@@ -50,7 +50,7 @@ public class List extends Scrollable {
 
 	static final int TEXT_COLUMN = 0;
 	double cachedAdjustment, currentAdjustment;
-	boolean rowActivated;
+	boolean rowActivated, defaultSelectionPending;
 
 /**
  * Constructs a new instance of this class given its parent
@@ -250,6 +250,11 @@ void createHandle (int index) {
 	}
 	if (!searchEnabled()) {
 		GTK.gtk_tree_view_set_search_column(handle, -1);
+		/*
+		 * GTK4 creates the search popup on the first key press even without a search column,
+		 * and attaching it fails a gtk_css_node_insert_after assertion (GTK issue 5373).
+		 */
+		OS.g_object_set(handle, OS.enable_search, false, 0);
 	}
 	// In GTK 3 font description is inherited from parent widget which is not how SWT has always worked,
 	// reset to default font to get the usual behavior
@@ -549,7 +554,7 @@ public int getItemHeight () {
 	OS.g_object_unref(layout);
 
 	long column = GTK.gtk_tree_view_get_column(handle, 0);
-	long textRenderer = getTextRenderer(column);
+	long textRenderer = CellRenderers.getTextRenderer (column);
 	int [] ypad = new int[1];
 	if (textRenderer != 0) {
 		GTK.gtk_cell_renderer_get_padding(textRenderer, null, ypad);
@@ -722,23 +727,6 @@ public int [] getSelectionIndices () {
 	return new int [0];
 }
 
-long getTextRenderer (long column) {
-	long list = GTK.gtk_cell_layout_get_cells(column);
-	if (list == 0) return 0;
-	long originalList = list;
-	long textRenderer = 0;
-	while (list != 0) {
-		long renderer = OS.g_list_data (list);
-		if (GTK.GTK_IS_CELL_RENDERER_TEXT (renderer)) {
-			textRenderer = renderer;
-			break;
-		}
-		list = OS.g_list_next (list);
-	}
-	OS.g_list_free (originalList);
-	return textRenderer;
-}
-
 /**
  * Returns the zero-relative index of the item which is currently
  * at the top of the receiver. This index can change when items are
@@ -796,6 +784,7 @@ long gtk3_button_press_event (long widget, long event) {
 	 * When doing a DnD, GTK de-selects all other items except for the widget being dragged from. By disabling the selection function
 	 * in GTK in the case that additional items aren't being added (CTRL_MASK or SHIFT_MASK) and the item being dragged is already
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. See Bug 503431
+	 * Drag and drop starts only from the left button, so other buttons keep the normal GTK selection handling.
 	 */
 	int eventType = GDK.gdk_event_get_event_type(event);
 
@@ -808,7 +797,7 @@ long gtk3_button_press_event (long widget, long event) {
 	GDK.gdk_event_get_coords(event, eventX, eventY);
 
 	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) &&
-			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS) {
+			OS.isWayland() && eventType == GDK.GDK_BUTTON_PRESS && eventButton[0] == 1) {
 		// check to see if there is another event coming in that is not a double/triple click, this is to prevent Bug 514531
 		long nextEvent = GDK.gdk_event_peek();
 		if (nextEvent == 0) {
@@ -895,21 +884,72 @@ long gtk3_button_press_event (long widget, long event) {
 
 @Override
 int gtk_gesture_press_event (long gesture, int n_press, double x, double y, long event) {
-	if (n_press == 1) return GTK4.GTK_EVENT_SEQUENCE_NONE;
+	/*
+	 * GtkTreeView activates the row for a double-click in its own click gesture, which runs
+	 * after this one: send the DefaultSelection from gtk_row_activated.
+	 */
+	defaultSelectionPending = n_press == 2;
 	int result = super.gtk_gesture_press_event(gesture, n_press, x, y, event);
-
-	if (n_press == 2 && rowActivated) {
-		sendTreeDefaultSelection ();
-		rowActivated = false;
-	}
-
+	if (!isDisposed()) TreeViewPressSelection.press(display, handle, modelHandle, style, n_press, GDK.gdk_button_event_get_button(event), GDK.gdk_event_get_modifier_state(event), x, y);
 	return result;
 }
 
 @Override
+boolean showMenu (int x, int y, int detail) {
+	TreeViewPressSelection.selectForMenu (handle, detail, x, y);
+	if (isDisposed ()) return false;
+	return super.showMenu (x, y, detail);
+}
+
+@Override
+int gtk_gesture_release_event (long gesture, int n_press, double x, double y, long event) {
+	TreeViewPressSelection.release(handle);
+	return super.gtk_gesture_release_event(gesture, n_press, x, y, event);
+}
+
+@Override
+void gtk_gesture_cancel_event (long gesture) {
+	TreeViewPressSelection.cancel(handle);
+}
+
+@Override
+long gtk_cursor_changed (long widget) {
+	TreeViewPressSelection.cursorChanged(handle);
+	return 0;
+}
+
+@Override
+long gtk_selection_changed (long selection) {
+	TreeViewPressSelection.selectionChanged(handle);
+	return 0;
+}
+
+@Override
 long gtk_row_activated (long tree, long path, long column) {
+	if (GTK.GTK4) {
+		if (defaultSelectionPending) sendTreeDefaultSelection ();
+		defaultSelectionPending = false;
+		return 0;
+	}
 	rowActivated = true;
 	return 0;
+}
+
+@Override
+boolean gtk4_key_press_event (long controller, int keyval, int keycode, int state, long event) {
+	/* Space and Enter activate the row too, see gtk_gesture_press_event. */
+	defaultSelectionPending = false;
+	switch (keyval) {
+		case GDK.GDK_Return:
+		case GDK.GDK_KP_Enter:
+			// Send DefaultSelection as gtk3_key_press_event does, for the keypad Enter too.
+			if ((state & (GDK.GDK_SUPER_MASK | GDK.GDK_META_MASK | GDK.GDK_HYPER_MASK | GDK.GDK_MOD1_MASK)) == 0) {
+				sendTreeDefaultSelection ();
+				if (isDisposed ()) return true;
+			}
+			break;
+	}
+	return super.gtk4_key_press_event(controller, keyval, keycode, state, event);
 }
 
 
@@ -929,6 +969,8 @@ long gtk3_button_release_event (long widget, long event) {
 	double [] eventY = new double [1];
 	GDK.gdk_event_get_state(event, eventState);
 	GDK.gdk_event_get_coords(event, eventX, eventY);
+	int [] eventButton = new int [1];
+	GDK.gdk_event_get_button(event, eventButton);
 
 	long eventGdkResource = GDK.gdk_event_get_window(event);
 	if (eventGdkResource != GTK3.gtk_tree_view_get_bin_window (handle)) return 0;
@@ -939,7 +981,7 @@ long gtk3_button_release_event (long widget, long event) {
 	 * selected, we can give the DnD handling to MOTION-NOTIFY. On release, we can then re-enable the selection method
 	 * and also select the item in the tree by moving the selection logic to release instead. See Bug 503431.
 	 */
-	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland()) {
+	if ((state & DRAG_DETECT) != 0 && hooks (SWT.DragDetect) && OS.isWayland() && eventButton[0] == 1) {
 		long [] path = new long [1];
 		long selection = GTK.gtk_tree_view_get_selection (handle);
 		// free up the selection function on release.
@@ -1001,6 +1043,11 @@ void hookEvents () {
 	super.hookEvents();
 	long selection = GTK.gtk_tree_view_get_selection(handle);
 	OS.g_signal_connect_closure (selection, OS.changed, display.getClosure (CHANGED), false);
+	if (GTK.GTK4) {
+		// For TreeViewPressSelection
+		OS.g_signal_connect_closure (handle, OS.cursor_changed, display.getClosure (CURSOR_CHANGED), false);
+		OS.g_signal_connect_closure (selection, OS.changed, display.getClosure (SELECTION_CHANGED), false);
+	}
 	OS.g_signal_connect_closure (handle, OS.row_activated, display.getClosure (ROW_ACTIVATED), false);
 }
 
@@ -1050,7 +1097,11 @@ public int indexOf (String string) {
 public int indexOf (String string, int start) {
 	checkWidget();
 	if (string == null) error (SWT.ERROR_NULL_ARGUMENT);
-	String [] items = getItems ();
+	return indexOf (getItems (), string, start);
+}
+
+private static int indexOf (String [] items, String string, int start) {
+	if (start < 0 || start >= items.length) return -1;
 	for (int i=start; i<items.length; i++) {
 		if (items [i].equals (string)) return i;
 	}
@@ -1101,6 +1152,7 @@ void releaseWidget () {
 	super.releaseWidget ();
 	if (modelHandle != 0) OS.g_object_unref (modelHandle);
 	modelHandle = 0;
+	TreeViewPressSelection.dispose (handle);
 }
 
 /**
@@ -1244,8 +1296,17 @@ public void removeAll () {
 	checkWidget();
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-	GTK.gtk_list_store_clear (modelHandle);
+	clearModel ();
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
+}
+
+void clearModel () {
+	// Bug 499850: gtk_list_store_clear is very slow with GTK_SELECTION_MULTIPLE
+	long selectionHandle = GTK.gtk_tree_view_get_selection (handle);
+	boolean changeMode = (style & SWT.MULTI) != 0;
+	if (changeMode) GTK.gtk_tree_selection_set_mode (selectionHandle, GTK.GTK_SELECTION_BROWSE);
+	GTK.gtk_list_store_clear (modelHandle);
+	if (changeMode) GTK.gtk_tree_selection_set_mode (selectionHandle, GTK.GTK_SELECTION_MULTIPLE);
 }
 
 /**
@@ -1511,7 +1572,7 @@ public void setItems (String... items) {
 	}
 	long selection = GTK.gtk_tree_view_get_selection (handle);
 	OS.g_signal_handlers_block_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-	GTK.gtk_list_store_clear (modelHandle);
+	clearModel ();
 	OS.g_signal_handlers_unblock_matched (selection, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 	long iter = OS.g_malloc (GTK.GtkTreeIter_sizeof ());
 	if (iter == 0) error (SWT.ERROR_ITEM_NOT_ADDED);
@@ -1655,11 +1716,12 @@ public void setSelection (String [] items) {
 	int length = items.length;
 	if (length == 0 || ((style & SWT.SINGLE) != 0 && length > 1)) return;
 	boolean first = true;
+	String [] listItems = getItems ();
 	for (int i = 0; i < length; i++) {
 		int index = 0;
 		String string = items [i];
 		if (string != null) {
-			while ((index = indexOf (string, index)) != -1) {
+			while ((index = indexOf (listItems, string, index)) != -1) {
 				if ((style & SWT.MULTI) != 0) {
 					if (first) {
 						first = false;

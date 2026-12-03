@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2025 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -19,6 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.ModifyListener;
@@ -33,6 +38,7 @@ import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Group;
+import org.eclipse.swt.widgets.Listener;
 import org.eclipse.swt.widgets.Text;
 import org.eclipse.swt.widgets.Widget;
 import org.junit.jupiter.api.BeforeEach;
@@ -289,7 +295,6 @@ public void test_copy() throws InterruptedException {
 	text.setSelection(2);
 	assertEquals("", text.getSelectionText());
 
-	System.out.println(text.getText());
 	text.setText("");
 	pasteFromClipboard(text);
 	assertEquals("00000", text.getText());
@@ -404,6 +409,38 @@ public void test_getCaretPosition() {
 	text.setSelection(1,3);
 	text.insert("123");
 	assertEquals(4, text.getCaretPosition());
+}
+
+@Test
+public void test_verifyListenerSingleAndSearch() {
+	for (int style : new int[] { SWT.SINGLE, SWT.SEARCH }) {
+		Text text = new Text(shell, style);
+		int[] verifyCount = new int[1];
+		text.addListener(SWT.Verify, e -> {
+			verifyCount[0]++;
+			if (e.text.contains("x")) {
+				e.doit = false;
+			} else {
+				e.text = e.text.toUpperCase();
+			}
+		});
+		text.append("ab");
+		text.insert("x");
+		assertEquals("AB", text.getText());
+		assertEquals(2, verifyCount[0]);
+		text.dispose();
+	}
+}
+
+@Test
+public void test_getCharCountSingleAndSearch() {
+	String string = "ab😀c"; // the emoji is a surrogate pair, two chars
+	for (int style : new int[] { SWT.SINGLE, SWT.SEARCH }) {
+		Text text = new Text(shell, style);
+		text.setText(string);
+		assertEquals(string.length(), text.getCharCount());
+		text.dispose();
+	}
 }
 
 @Test
@@ -1566,6 +1603,7 @@ public void test_backspaceAndDelete() throws InterruptedException {
 	// the window so that org.eclipse.swt.widgets.Display.findFocusedWindow()
 	// returns non-zero
 	SwtTestUtil.processEvents();
+	SwtTestUtil.forceActiveForPost(shell);
 
 	Display display = Display.getDefault();
 
@@ -1585,6 +1623,396 @@ public void test_backspaceAndDelete() throws InterruptedException {
 
 	SwtTestUtil.processEvents(10000, () -> text.getText().length() == 0);
 	assertEquals(0, text.getText().length());
+}
+
+/** Keys posted from a non-UI thread arrive in full, also after an arrow key. */
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_postedKeysFromNonUiThread() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isCocoa || SwtTestUtil.isWindows, "posting from a non-UI thread is checked on Cocoa and Windows");
+	shell.open();
+	text.setSize(300, 50);
+	SwtTestUtil.processEvents();
+	shell.forceActive();
+	SwtTestUtil.processEvents(3000, () -> shell.getDisplay().getActiveShell() == shell);
+	text.setFocus();
+	Display display = Display.getDefault();
+	String expected = "com.example.e4.rcp";
+	AtomicReference<Throwable> failure = new AtomicReference<>();
+	Thread poster = new Thread(() -> {
+		try {
+			display.post(keyEvent(SWT.ARROW_LEFT, SWT.KeyDown, text));
+			display.post(keyEvent(SWT.ARROW_LEFT, SWT.KeyUp, text));
+			for (char c : expected.toCharArray()) {
+				display.post(keyEvent(c, SWT.KeyDown, text));
+				display.post(keyEvent(c, SWT.KeyUp, text));
+			}
+		} catch (Throwable t) {
+			failure.set(t);
+		} finally {
+			display.wake();
+		}
+	}, "display-post-test");
+	poster.start();
+	SwtTestUtil.processEvents(15000, () -> !poster.isAlive());
+	poster.join(5000);
+	if (failure.get() != null) {
+		throw new AssertionError("Display.post from a non-UI thread failed", failure.get());
+	}
+	SwtTestUtil.processEvents(5000, () -> expected.equals(text.getText()));
+	assumeTrue(!text.getText().isEmpty(), "the test JVM has no key focus: posted keys do not arrive");
+	assertEquals(expected, text.getText());
+}
+
+/** A posted arrow key must not turn later posted letters into fn shortcuts (fn+M, fn+C on Cocoa) that swallow keys. */
+@Test
+@Tag("gtk4-todo")
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_postedKeyBurstAfterArrowKey() throws InterruptedException {
+	shell.open();
+	text.setSize(300, 50);
+	SwtTestUtil.processEvents();
+	shell.forceActive();
+	SwtTestUtil.processEvents(3000, () -> shell.getDisplay().getActiveShell() == shell);
+	Display display = Display.getDefault();
+	text.addModifyListener(e -> {
+		long end = System.nanoTime() + 20_000_000L;
+		while (System.nanoTime() < end) {
+			// a Modify listener doing work, like a wizard deriving a location from the name
+		}
+	});
+	String expected = "com.example.e4.rcp";
+	assumeTrue(display.post(keyEvent(SWT.ARROW_LEFT, SWT.KeyDown, text)), "Display.post is not supported on GTK4");
+	display.post(keyEvent(SWT.ARROW_LEFT, SWT.KeyUp, text));
+	display.post(keyEvent('c', SWT.KeyDown, text));
+	display.post(keyEvent('c', SWT.KeyUp, text));
+	SwtTestUtil.processEvents(3000, () -> text.getText().length() == 1);
+	assumeTrue(text.getText().length() == 1, "the test JVM has no key focus: posted keys do not arrive");
+	for (char c : expected.substring(1).toCharArray()) {
+		display.post(keyEvent(c, SWT.KeyDown, text));
+		display.post(keyEvent(c, SWT.KeyUp, text));
+	}
+	SwtTestUtil.processEvents(10000, () -> expected.equals(text.getText()));
+	assertEquals(expected, text.getText());
+}
+
+/** A posted key reports no mouse button as pressed. */
+@Test
+@Tag("gtk4-todo")
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_postedKeyHasNoButtonState() throws InterruptedException {
+	shell.open();
+	text.setSize(100, 50);
+	SwtTestUtil.processEvents();
+	shell.forceActive();
+	SwtTestUtil.processEvents(3000, () -> shell.getDisplay().getActiveShell() == shell);
+	Display display = Display.getDefault();
+	List<Integer> stateMasks = new ArrayList<>();
+	text.addListener(SWT.KeyDown, e -> stateMasks.add(e.stateMask));
+	assertTrue(display.post(keyEvent('a', SWT.KeyDown, text)));
+	assertTrue(display.post(keyEvent('a', SWT.KeyUp, text)));
+	SwtTestUtil.processEvents(3000, () -> !stateMasks.isEmpty());
+	assertFalse(stateMasks.isEmpty(), "the posted key did not arrive");
+	assertEquals(0, stateMasks.get(0) & SWT.BUTTON_MASK);
+}
+
+@Test
+@Tag("gtk4-todo")
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_postedKeyDownIsSentOnce() throws InterruptedException {
+	shell.open();
+	text.setSize(100, 50);
+	// findFocusedWindow() needs a drawn and focused shell
+	SwtTestUtil.processEvents();
+
+	Display display = Display.getDefault();
+	// the key code, as a modifier left set on the machine changes the character
+	List<Integer> keyDowns = new ArrayList<>();
+	text.addListener(SWT.KeyDown, e -> keyDowns.add(e.keyCode));
+
+	Event a = new Event();
+	a.type = SWT.KeyDown;
+	a.keyCode = 'a';
+	a.character = 'a';
+	Event aUp = new Event();
+	aUp.type = SWT.KeyUp;
+	aUp.keyCode = 'a';
+	aUp.character = 'a';
+	assumeTrue(display.post(a), "Display.post is not supported on GTK4");
+	assumeTrue(display.post(aUp), "Display.post is not supported on GTK4");
+
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() == 1);
+	// give a duplicate KeyDown the chance to arrive
+	SwtTestUtil.processEvents(500, () -> false);
+	assertEquals("a", text.getText().toLowerCase());
+	assertEquals(List.of((int) 'a'), keyDowns);
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteDeleteWords() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	// the native edit control would leave "baz" here
+	openAndFocus("foo.bar baz");
+
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 11);
+	assertEquals(".bar baz", text.getText());
+
+	text.setSelection(8);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 8);
+	assertEquals(".bar ", text.getText());
+
+	// StyledText stops after one punctuation character and before a tab
+	text.setText("foo...bar");
+	text.setSelection(3);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 9);
+	assertEquals("foo..bar", text.getText());
+
+	text.setText("foo\tbar");
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 7);
+	assertEquals("\tbar", text.getText());
+
+	text.setText("foo...bar");
+	text.setSelection(6);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 9);
+	assertEquals("foo..bar", text.getText());
+
+	text.setText("foo\tbar");
+	text.setSelection(4);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 7);
+	assertEquals("foobar", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteKeepSurrogatePairs() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	openAndFocus("a\uD83D\uDE00b");
+
+	text.setSelection(3);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 4);
+	assertEquals("ab", text.getText());
+
+	text.setText("a\uD83D\uDE00b");
+	text.setSelection(1);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 4);
+	assertEquals("ab", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteIgnoreCaretInsideLineDelimiter() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	openAndFocus("foo\r\nbar");
+	int[] keys = new int[1];
+	text.addListener(SWT.KeyDown, e -> {
+		if (e.keyCode == SWT.BS || e.keyCode == SWT.DEL) keys[0]++;
+	});
+
+	text.setSelection(4);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> keys[0] > 0);
+	assertTrue(keys[0] > 0);
+	assertEquals("foo\r\nbar", text.getText());
+
+	keys[0] = 0;
+	text.setSelection(4);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> keys[0] > 0);
+	assertTrue(keys[0] > 0);
+	assertEquals("foo\r\nbar", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteSendVerify() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	openAndFocus("one two three");
+	List<Point> verified = new ArrayList<>();
+	Listener accept = e -> verified.add(new Point(e.start, e.end));
+	text.addListener(SWT.Verify, accept);
+
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().equals("two three"));
+	assertEquals("two three", text.getText());
+
+	text.setSelection(9);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().equals("two "));
+	assertEquals("two ", text.getText());
+	assertEquals(List.of(new Point(0, 4), new Point(4, 9)), verified);
+	text.removeListener(SWT.Verify, accept);
+
+	int[] vetoed = new int[1];
+	Listener veto = e -> {
+		vetoed[0]++;
+		e.doit = false;
+	};
+	text.addListener(SWT.Verify, veto);
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> vetoed[0] == 1);
+	assertEquals(1, vetoed[0]);
+	assertEquals("two ", text.getText());
+
+	text.setSelection(3);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> vetoed[0] == 2);
+	assertEquals(2, vetoed[0]);
+	assertEquals("two ", text.getText());
+	text.removeListener(SWT.Verify, veto);
+
+	text.addListener(SWT.Verify, e -> e.text = "X");
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().equals("X"));
+	assertEquals("X", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteKeepSegmentsConsistent() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	text.addSegmentListener(e -> e.segments = e.lineText.isEmpty() ? null : new int[] { 1 });
+	openAndFocus("ab cd ef");
+
+	// the segment sits in the deleted word, stale segments would drop a character of the rest
+	text.setSelection(2);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 8);
+	assertEquals(" cd ef", text.getText());
+
+	text.setSelection(1);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 6);
+	assertEquals(" ef", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlBackspaceAndCtrlDeleteAcrossLineDelimiter() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	openAndFocus("foo\r\nbar");
+	List<Point> verified = new ArrayList<>();
+	Listener recorder = e -> verified.add(new Point(e.start, e.end));
+	text.addListener(SWT.Verify, recorder);
+
+	text.setSelection(3);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().equals("foobar"));
+	assertEquals("foobar", text.getText());
+	assertEquals(List.of(new Point(3, 5)), verified);
+
+	text.removeListener(SWT.Verify, recorder);
+	text.setText("foo\r\nbar");
+	verified.clear();
+	text.addListener(SWT.Verify, recorder);
+	text.setSelection(5);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> text.getText().equals("foobar"));
+	assertEquals("foobar", text.getText());
+	assertEquals(List.of(new Point(3, 5)), verified);
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlDeleteRemovesSelection() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	openAndFocus("foo.bar baz");
+	List<Point> verified = new ArrayList<>();
+	text.addListener(SWT.Verify, e -> verified.add(new Point(e.start, e.end)));
+
+	text.setSelection(1, 5);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 11);
+	assertEquals("far baz", text.getText());
+	assertEquals(List.of(new Point(1, 5)), verified);
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlDeleteKeepsNativeBehaviorInPasswordField() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	text.dispose();
+	text = new Text(shell, SWT.PASSWORD);
+	setWidget(text);
+	openAndFocus("foo.bar baz");
+
+	// word boundaries must not reveal the structure of a password
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 11);
+	assertEquals("", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_wordDeletionFollowsEchoChar() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	makeCleanEnvironment(true); // setEchoChar does nothing on the default multi-line Text
+	openAndFocus("foo.bar baz");
+	int[] keys = new int[1];
+	text.addListener(SWT.KeyDown, e -> {
+		if (e.keyCode == SWT.BS) keys[0]++;
+	});
+
+	text.setEchoChar('*');
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 11);
+	assertEquals("", text.getText());
+
+	text.setText("foo.bar baz");
+	text.setSelection(11);
+	SwtTestUtil.postCtrlKey(SWT.BS);
+	SwtTestUtil.processEvents(10000, () -> keys[0] > 0);
+	assertTrue(keys[0] > 0);
+	assertEquals("foo.bar baz", text.getText());
+
+	text.setEchoChar((char) 0);
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> text.getText().length() != 11);
+	assertEquals(".bar baz", text.getText());
+}
+
+@Test
+@DisabledIfEnvironmentVariable(named = JENKINS_DETECT_ENV_VAR, matches = JENKINS_DETECT_REGEX, disabledReason = "Display.post tests don't run reliably on Jenkins - see https://github.com/eclipse-platform/eclipse.platform.swt/issues/2571")
+public void test_ctrlDeleteLeavesReadOnlyTextAlone() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isWindows, "Win32 implements word deletion in SWT, other platforms natively");
+	text.dispose();
+	text = new Text(shell, SWT.READ_ONLY);
+	setWidget(text);
+	openAndFocus("one two");
+	int[] keys = new int[1];
+	text.addListener(SWT.KeyDown, e -> {
+		if (e.keyCode == SWT.DEL) keys[0]++;
+	});
+
+	text.setSelection(0);
+	SwtTestUtil.postCtrlKey(SWT.DEL);
+	SwtTestUtil.processEvents(10000, () -> keys[0] > 0);
+	assertTrue(keys[0] > 0);
+	assertEquals("one two", text.getText());
+}
+
+private void openAndFocus(String content) {
+	shell.open();
+	text.setSize(200, 50);
+	text.setText(content);
+	text.setFocus();
+	SwtTestUtil.processEvents();
 }
 
 private Event keyEvent(int key, int type, Widget w) {

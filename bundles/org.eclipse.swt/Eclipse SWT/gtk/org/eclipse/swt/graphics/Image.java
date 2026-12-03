@@ -142,11 +142,6 @@ public final class Image extends Resource implements Drawable {
 	int height = -1;
 
 	/**
-	 * Specifies the default scanline padding.
-	 */
-	static final int DEFAULT_SCANLINE_PAD = 4;
-
-	/**
 	 * ImageFileNameProvider to provide file names at various Zoom levels
 	 */
 	private ImageFileNameProvider imageFileNameProvider;
@@ -972,29 +967,43 @@ private class CachedImageAtSize {
 	private Image image;
 	/** File already found not to be dynamically sizable, so re-reading it cannot help. */
 	private String nonSizableFileName;
+	/** Size in pixels the cached image was requested at; the image itself carries points. */
+	private int requestedWidth = -1;
+	private int requestedHeight = -1;
+	/** Zoom the cached image was built for; the same pixel size can be requested at two zooms. */
+	private int requestedZoom = -1;
 
 	public void destroy() {
 		if (image != null) {
 			image.dispose();
 			image = null;
 		}
+		requestedWidth = -1;
+		requestedHeight = -1;
+		requestedZoom = -1;
 	}
 
 	private Optional<Image> refresh(int destWidth, int destHeight) {
-		int scaledWidth = DPIUtil.pointToPixel(destWidth, DPIUtil.getDeviceZoom());
-		int scaledHeight = DPIUtil.pointToPixel(destHeight, DPIUtil.getDeviceZoom());
-		if (isReusable(scaledWidth, scaledHeight)) {
+		int zoom = DPIUtil.getDeviceZoom();
+		int scaledWidth = DPIUtil.pointToPixel(destWidth, zoom);
+		int scaledHeight = DPIUtil.pointToPixel(destHeight, zoom);
+		if (isReusable(scaledWidth, scaledHeight, zoom)) {
 			return Optional.of(image);
 		} else {
 			destroy();
 			Optional<Image> imageAtSize = loadImageAtSize(scaledWidth, scaledHeight);
 			image = imageAtSize.orElse(null);
+			if (image != null) {
+				requestedWidth = scaledWidth;
+				requestedHeight = scaledHeight;
+				requestedZoom = zoom;
+			}
 			return imageAtSize;
 		}
 	}
 
-	private boolean isReusable(int width, int height) {
-		return image != null && image.height == height && image.width == width;
+	private boolean isReusable(int width, int height, int zoom) {
+		return image != null && requestedHeight == height && requestedWidth == width && requestedZoom == zoom;
 	}
 
 	private Optional<Image> loadImageAtSize(int destWidth, int destHeight) {
@@ -1325,6 +1334,14 @@ public static Image gtk_new(Device device, int type, long imageHandle, long mask
 	image.type = type;
 	image.surface = imageHandle;
 	image.mask = mask;
+	// The size in points of an image surface, other surfaces leave it unknown
+	if (imageHandle != 0 && Cairo.cairo_surface_get_type(imageHandle) == Cairo.CAIRO_SURFACE_TYPE_IMAGE) {
+		double[] scaleX = new double[1], scaleY = new double[1];
+		Cairo.cairo_surface_get_device_scale(imageHandle, scaleX, scaleY);
+		if (scaleX[0] <= 0 || scaleY[0] <= 0) scaleX[0] = scaleY[0] = 1;
+		image.width = (int) Math.round(Cairo.cairo_image_surface_get_width(imageHandle) / scaleX[0]);
+		image.height = (int) Math.round(Cairo.cairo_image_surface_get_height(imageHandle) / scaleY[0]);
+	}
 	return image;
 }
 

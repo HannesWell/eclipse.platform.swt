@@ -1966,6 +1966,37 @@ void doBlockLineVertical(boolean up) {
 		}
 	}
 }
+void doBlockPageVertical(boolean up) {
+	if (blockXLocation == -1) setBlockSelectionOffset(caretOffsets[0], false);
+	int oldY = blockYLocation - getVerticalScrollOffset();
+	int oldLineIndex = getLineIndex(oldY);
+	int oldLineTop = getLinePixel(oldLineIndex);
+	int lineIndex;
+	if (isFixedLineHeight()) {
+		int lines = Math.max(1, clientAreaHeight / renderer.getLineHeight());
+		lineIndex = Math.clamp(oldLineIndex + (up ? -lines : lines), 0, content.getLineCount() - 1);
+	} else {
+		// start from the edge matching the direction so lines of different height can be left again
+		int edgeY = up ? oldLineTop : getLinePixel(oldLineIndex + 1) - 1;
+		int pageHeight = Math.max(renderer.getLineHeight(), clientAreaHeight - topMargin - bottomMargin);
+		lineIndex = getLineIndex(up ? edgeY - pageHeight : edgeY + pageHeight);
+	}
+	int lineTop = getLinePixel(lineIndex);
+	int newY = up ? lineTop : getLinePixel(lineIndex + 1) - 1;
+	int verticalScrollOffset = getVerticalScrollOffset();
+	setTopPixel(verticalScrollOffset + lineTop - oldLineTop);
+	newY -= getVerticalScrollOffset() - verticalScrollOffset;
+	setBlockSelectionLocation(blockXLocation - horizontalScrollOffset, newY, true);
+	// the line coordinates ignore a vertical indent and styles, so check the caret itself
+	int caretY = getPointAtOffset(caretOffsets[0]).y;
+	int caretBottom = caretY + getLineHeight(caretOffsets[0]);
+	int bottom = clientAreaHeight - bottomMargin;
+	if (caretY < topMargin) {
+		scrollVertical(caretY - topMargin, true);
+	} else if (caretBottom > bottom) {
+		scrollVertical(caretBottom - bottom, true);
+	}
+}
 void doBlockLineHorizontal(boolean end) {
 	if (blockXLocation == -1) setBlockSelectionOffset(caretOffsets[0], false);
 	int x = blockXLocation - horizontalScrollOffset;
@@ -2500,13 +2531,14 @@ int doMouseWordSelect(int x, int newCaretOffset, int line) {
 		boolean wordSelect = (clickCount & 1) == 0;
 		if (caretOffsets[0] == selection[0].x) {
 			if (wordSelect) {
-				newCaretOffset = getWordPrevious(newCaretOffset, SWT.MOVEMENT_WORD_START);
+				// stay on the line under the mouse, the caret jumping to another line would scroll back
+				newCaretOffset = Math.max(getWordPrevious(newCaretOffset, SWT.MOVEMENT_WORD_START), content.getOffsetAtLine(line));
 			} else {
 				newCaretOffset = content.getOffsetAtLine(line);
 			}
 		} else {
 			if (wordSelect) {
-				newCaretOffset = getWordNext(newCaretOffset, SWT.MOVEMENT_WORD_END);
+				newCaretOffset = Math.min(getWordNext(newCaretOffset, SWT.MOVEMENT_WORD_END), content.getOffsetAtLine(line) + content.getLine(line).length());
 			} else {
 				int lineEnd = content.getCharCount();
 				if (line + 1 < content.getLineCount()) {
@@ -3997,9 +4029,7 @@ public int[] getLineTabStops(int index) {
 	int[] tabs = renderer.getLineTabStops(index, null);
 	if (tabs == null) tabs = this.tabs;
 	if (tabs == null) return new int [] {renderer.tabWidth};
-	int[] result = new int[tabs.length];
-	System.arraycopy(tabs, 0, result, 0, tabs.length);
-	return result;
+	return tabs.clone();
 }
 /**
  * Returns the wrap indentation of the line at the given <code>index</code>.
@@ -4882,9 +4912,7 @@ public int getTabs() {
 public int[] getTabStops() {
 	checkWidget();
 	if (tabs == null) return new int [] {renderer.tabWidth};
-	int[] result = new int[tabs.length];
-	System.arraycopy(tabs, 0, result, 0, tabs.length);
-	return result;
+	return tabs.clone();
 }
 
 /**
@@ -5263,7 +5291,7 @@ Point getPointAtOffset(int offset) {
 					// expected, see bug 488172.
 					// Respect caretAlignment at the caretOffset, unless there's
 					// a non-empty selection, see bug 488172 comment 6.
-					if (wordWrap && !lineBegin && (Arrays.binarySearch(caretOffsets, offset) < 0 || Arrays.stream(selection).allMatch(p -> p.x == p.y))) {
+					if (wordWrap && !lineBegin && (Arrays.binarySearch(caretOffsets, offset) < 0 || Arrays.stream(selection).anyMatch(p -> p.x != p.y && p.x <= offset && offset <= p.y))) {
 						int[] offsets = layout.getLineOffsets();
 						for (int i : offsets) {
 							if (i == offsetInLine) {
@@ -5728,12 +5756,16 @@ void handleHorizontalScroll(Event event) {
  * @param event keyboard event
  */
 void handleKey(Event event) {
-	int action;
+	int action = SWT.NULL;
 	caretAlignment = PREVIOUS_OFFSET_TRAILING;
 	if (event.keyCode != 0) {
 		// special key pressed (e.g., F1)
 		action = getKeyBinding(event.keyCode | event.stateMask);
-	} else {
+	}
+	// Non-Latin layouts (e.g. Japanese Kana) report the native character as keyCode
+	// and the Latin letter as character; modifier and dead keys carry no character.
+	boolean unicodeKeyCode = event.keyCode > SWT.DEL && event.keyCode <= 0xFFFF && event.character != 0;
+	if (action == SWT.NULL && (event.keyCode == 0 || unicodeKeyCode)) {
 		// character key pressed
 		action = getKeyBinding(event.character | event.stateMask);
 		if (action == SWT.NULL) {
@@ -6213,7 +6245,6 @@ void handleTextSet(TextChangedEvent event) {
 	int newCharCount = getCharCount();
 	sendAccessibleTextChanged(0, newCharCount, lastCharCount);
 	lastCharCount = newCharCount;
-	setAlignment();
 }
 /**
  * Called when a traversal key is pressed.
@@ -7051,7 +7082,11 @@ boolean invokeBlockAction(int action) {
 			doBlockContentStartEnd(true);
 			break;
 		case ST.SELECT_PAGE_UP:
+			doBlockPageVertical(true);
+			return true;
 		case ST.SELECT_PAGE_DOWN:
+			doBlockPageVertical(false);
+			return true;
 		case ST.SELECT_WINDOW_START:
 		case ST.SELECT_WINDOW_END:
 			//blocked actions
@@ -7843,12 +7878,10 @@ public void replaceTextRange(int start, int length, String text) {
 void reset() {
 	ScrollBar verticalBar = getVerticalBar();
 	ScrollBar horizontalBar = getHorizontalBar();
-	setCaretOffsets(new int[] {0}, SWT.DEFAULT);
 	topIndex = 0;
 	topIndexY = 0;
 	verticalScrollOffset = 0;
 	horizontalScrollOffset = 0;
-	resetSelection();
 	renderer.setContent(content);
 	if (verticalBar != null) {
 		verticalBar.setSelection(0);
@@ -7857,7 +7890,15 @@ void reset() {
 		horizontalBar.setSelection(0);
 	}
 	resetCache(0, 0);
+	int[] oldCaretOffsets = caretOffsets;
+	caretOffsets = new int[] {0};
+	resetSelection();
+	setAlignment();
 	setCaretLocations();
+	// last, so CaretMoved listeners see the state of the new content
+	if (!Arrays.equals(oldCaretOffsets, caretOffsets)) {
+		sendCaretMoved();
+	}
 	super.redraw();
 }
 void resetBidiData() {
@@ -8654,14 +8695,17 @@ void setCaretOffsets(int[] newOffsets, int alignment) {
 	}
 	if (!Arrays.equals(caretOffsets, newOffsets)) {
 		caretOffsets = newOffsets;
-		if (isListening(ST.CaretMoved)) {
-			StyledTextEvent event = new StyledTextEvent(content);
-			event.end = caretOffsets[caretOffsets.length - 1];
-			notifyListeners(ST.CaretMoved, event);
-		}
+		sendCaretMoved();
 	}
 	if (alignment != SWT.DEFAULT) {
 		caretAlignment = alignment;
+	}
+}
+void sendCaretMoved() {
+	if (isListening(ST.CaretMoved)) {
+		StyledTextEvent event = new StyledTextEvent(content);
+		event.end = caretOffsets[caretOffsets.length - 1];
+		notifyListeners(ST.CaretMoved, event);
 	}
 }
 /**

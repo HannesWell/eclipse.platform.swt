@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2024 IBM Corporation and others. All rights reserved.
+ * Copyright (c) 2000, 2026 IBM Corporation and others. All rights reserved.
  * The contents of this file are made available under the terms
  * of the GNU Lesser General Public License (LGPL) Version 2.1 that
  * accompanies this distribution (lgpl-v21.txt).  The LGPL is also
@@ -241,6 +241,8 @@ public class OS extends C {
 	public static final int G_LOG_FLAG_FATAL = 0x2;
 	public static final int G_LOG_FLAG_RECURSION = 0x1;
 	public static final int G_LOG_LEVEL_MASK = 0xfffffffc;
+	public static final int G_LOG_LEVEL_INFO = 1 << 6;
+	public static final int G_LOG_LEVEL_DEBUG = 1 << 7;
 	public static final int G_APP_INFO_CREATE_NONE = 0;
 	public static final int G_APP_INFO_CREATE_SUPPORTS_URIS  = (1 << 1);
 	public static final int G_OUTPUT_STREAM_SPLICE_NONE = 0;
@@ -366,7 +368,9 @@ public class OS extends C {
 	public static final byte[] begin = ascii("begin");
 	public static final byte[] button_press_event = ascii("button-press-event");
 	public static final byte[] button_release_event = ascii("button-release-event");
+	public static final byte[] cancel = ascii("cancel");
 	public static final byte[] changed = ascii("changed");
+	public static final byte[] cursor_changed = ascii("cursor-changed");
 	public static final byte[] change_value = ascii("change-value");
 	public static final byte[] clicked = ascii("clicked");
 	public static final byte[] close_request = ascii("close-request");
@@ -385,6 +389,7 @@ public class OS extends C {
 	public static final byte[] dpi_changed = ascii("notify::scale-factor");
 	public static final byte[] accept = ascii("accept");
 	public static final byte[] drag_begin = ascii("drag-begin");
+	public static final byte[] drag_cancel = ascii("drag-cancel");
 	public static final byte[] drag_data_delete = ascii("drag-data-delete");
 	public static final byte[] drag_data_get = ascii("drag-data-get");
 	public static final byte[] drag_data_received = ascii("drag-data-received");
@@ -462,12 +467,14 @@ public class OS extends C {
 	public static final byte[] toggled = ascii("toggled");
 	public static final byte[] unmap = ascii("unmap");
 	public static final byte[] unmap_event = ascii("unmap-event");
+	public static final byte[] unrealize = ascii("unrealize");
 	public static final byte[] value_changed = ascii("value-changed");
 	public static final byte[] window_state_event = ascii("window-state-event");
 	public static final byte[] notify_state = ascii("notify::state");
 	public static final byte[] notify_default_height = ascii("notify::default-height");
 	public static final byte[] notify_default_width = ascii("notify::default-width");
 	public static final byte[] notify_maximized = ascii("notify::maximized");
+	public static final byte[] notify_focus_widget = ascii("notify::focus-widget");
 	public static final byte[] notify_is_active = ascii("notify::is-active");
 	public static final byte[] notify_theme_change = ascii("notify::gtk-application-prefer-dark-theme");
 	public static final byte[] response = ascii("response");
@@ -479,6 +486,7 @@ public class OS extends C {
 	public static final byte[] background_rgba = ascii("background-rgba");
 	public static final byte[] cell_background_rgba = ascii("cell-background-rgba");
 	public static final byte[] default_border = ascii("default-border");
+	public static final byte[] enable_search = ascii("enable-search");
 	public static final byte[] expander_size = ascii("expander-size");
 	public static final byte[] fixed_height_mode = ascii("fixed-height-mode");
 	public static final byte[] focus_line_width = ascii("focus-line-width");
@@ -502,7 +510,9 @@ public class OS extends C {
 	public static final byte[] spacing = ascii("spacing");
 	public static final byte[] pixbuf = ascii("pixbuf");
 	public static final byte[] gicon = ascii("gicon");
+	public static final byte[] surface = ascii("surface");
 	public static final byte[] text = ascii("text");
+	public static final byte[] transient_for = ascii("transient-for");
 	public static final byte[] xalign = ascii("xalign");
 	public static final byte[] ypad = ascii("ypad");
 	public static final byte[] margin_bottom = ascii("margin-bottom");
@@ -846,7 +856,6 @@ public static final native int PangoRectangle_sizeof();
 public static final native int XAnyEvent_sizeof();
 public static final native int XEvent_sizeof();
 public static final native int XExposeEvent_sizeof();
-public static final native int XFocusChangeEvent_sizeof();
 public static final native long localeconv_decimal_point();
 /**
  * @param path cast=(const char *)
@@ -870,16 +879,8 @@ public static final native long X_EVENT_WINDOW(long xevent);
 /** X11 Native methods and constants */
 public static final int CurrentTime = 0;
 public static final int Expose = 12;
-public static final int FocusIn = 9;
-public static final int FocusOut = 10;
 public static final int GraphicsExpose = 13;
 public static final int ExposureMask = 1 << 15;
-public static final int NotifyNormal = 0;
-public static final int NotifyWhileGrabbed = 3;
-public static final int NotifyAncestor = 0;
-public static final int NotifyVirtual = 1;
-public static final int NotifyNonlinear = 3;
-public static final int NotifyNonlinearVirtual = 4;
 public static final int RevertToParent = 2;
 public static final native int Call(long proc, long arg1, long arg2);
 public static final native long call(long function, long arg0, long arg1, long arg2, long arg3, long arg4, long arg5, long arg6);
@@ -940,18 +941,14 @@ public static final native void memmove(long dest, XExposeEvent src, long size);
  * @param size cast=(size_t)
  */
 public static final native void memmove(XExposeEvent dest, long src, long size);
-/**
- * @param dest cast=(void *),flags=no_in
- * @param src cast=(const void *)
- * @param size cast=(size_t)
- */
-public static final native void memmove(XFocusChangeEvent dest, long src, long size);
 
 
 /** Natives */
 public static final native int Call (long func, long arg0, int arg1, int arg2);
 public static final native long G_OBJECT_GET_CLASS(long object);
 public static final native long G_OBJECT_TYPE_NAME(long object);
+/** @param pspec cast=(GParamSpec *) */
+public static final native long G_PARAM_SPEC_VALUE_TYPE(long pspec);
 /** @method flags=const */
 public static final native long G_TYPE_INVALID();
 /** @method flags=const */
@@ -1253,8 +1250,26 @@ public static final native void g_log_remove_handler(byte[] log_domain, int hand
  * @param user_data cast=(gpointer)
  */
 public static final native int g_log_set_handler(byte[] log_domain, int log_levels, long log_func, long user_data);
+/**
+ * @param func cast=(GLogWriterFunc)
+ * @param user_data cast=(gpointer)
+ * @param user_data_free cast=(GDestroyNotify)
+ */
+public static final native void g_log_set_writer_func(long func, long user_data, long user_data_free);
+/**
+ * @param log_level cast=(GLogLevelFlags)
+ * @param fields cast=(const GLogField *)
+ * @param n_fields cast=(gsize)
+ * @param user_data cast=(gpointer)
+ */
+public static final native int g_log_writer_default(int log_level, long fields, long n_fields, long user_data);
 /** @param size cast=(gulong) */
 public static final native long g_malloc(long size);
+/**
+ * @param oclass cast=(GObjectClass *)
+ * @param property_name cast=(const gchar *)
+ */
+public static final native long g_object_class_find_property(long oclass, byte[] property_name);
 /**
  * @param object cast=(GObject *)
  * @param first_property_name cast=(const gchar *),flags=no_out
@@ -1277,6 +1292,13 @@ public static final native long g_object_get_qdata(long object, int quark);
  * @param first_property_name cast=(const gchar *)
  */
 public static final native long g_object_new(long type, long first_property_name);
+/**
+ * @param type cast=(GType)
+ * @param first_property_name cast=(const gchar *),flags=no_out
+ * @param value cast=(const gchar *),flags=no_out
+ * @param terminator cast=(const gchar *),flags=sentinel
+ */
+public static final native long g_object_new(long type, byte[] first_property_name, byte[] value, long terminator);
 /**
  * @param object cast=(GObject *)
  * @param property_name cast=(const gchar *)
@@ -1765,6 +1787,8 @@ public static final native void pango_context_set_base_dir(long context, int dir
  * @param language cast=(PangoLanguage *)
  */
 public static final native void pango_context_set_language(long context, long language);
+/** @method flags=dynamic */
+public static final native void pango_fc_font_map_config_changed(long fcfontmap);
 
 
 /* PangoFontDescription */
@@ -2038,16 +2062,25 @@ public static final byte [] getThemeNameBytes() {
 }
 
 /**
- * Hint GTK 3 to natively prefer a dark or light theme.
+ * Hint GTK to natively prefer a dark or light theme.
  * <p>
- * Note: This method gets called from the org.eclipse.e4.ui.swt.gtk fragment.
+ * Note: This method gets called from Display#setDarkThemePreferred.
  * </p>
  *
  * @since 3.104
  */
 	public static final void setDarkThemePreferred(boolean preferred) {
-		g_object_set(GTK.gtk_settings_get_default(), GTK.gtk_application_prefer_dark_theme, preferred, 0);
-		g_object_notify(GTK.gtk_settings_get_default(), GTK.gtk_application_prefer_dark_theme);
+		long settings = GTK.gtk_settings_get_default();
+		if (GTK.GTK_VERSION >= OS.VERSION(4, 20, 0)) {
+			// gtk-application-prefer-dark-theme is deprecated and warns when set
+			g_object_set(settings, GTK.gtk_interface_color_scheme,
+					preferred ? GTK.GTK_INTERFACE_COLOR_SCHEME_DARK : GTK.GTK_INTERFACE_COLOR_SCHEME_LIGHT, 0);
+			// Reload the theme so themes with a separate gtk-dark.css (Yaru, Breeze) switch too
+			g_object_notify(settings, GTK.gtk_theme_name);
+			return;
+		}
+		g_object_set(settings, GTK.gtk_application_prefer_dark_theme, preferred, 0);
+		g_object_notify(settings, GTK.gtk_application_prefer_dark_theme);
 	}
 
 /**
@@ -2417,6 +2450,12 @@ public static final native void g_menu_item_set_label(long menu_item, byte[] lab
  * @param data cast=(const gchar *)
  */
 public static final native void g_menu_item_set_attribute(long menu_item, byte[] attribute, byte[] format_string, long data);
+/**
+ * @param menu_item cast=(GMenuItem *)
+ * @param attribute cast=(const gchar *)
+ * @param value cast=(GVariant *)
+ */
+public static final native void g_menu_item_set_attribute_value(long menu_item, byte[] attribute, long value);
 
 /* GSimpleActionGroup */
 public static final native long g_simple_action_group_new();

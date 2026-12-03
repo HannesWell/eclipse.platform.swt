@@ -13,7 +13,6 @@
  *******************************************************************************/
 package org.eclipse.swt.graphics;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.*;
@@ -54,7 +53,7 @@ class GCWin32Tests {
 		DPITestUtil.changeDPIZoom(shell, expectedZoom);
 		canvas.update();
 		int returnedZoom = (int) gcNativeZoom.get(10000, TimeUnit.SECONDS);
-		assertEquals("GCData must have a zoom level equal to the actual zoom level of the widget/shell", expectedZoom, returnedZoom);
+		assertEquals(expectedZoom, returnedZoom, "GCData must have a zoom level equal to the actual zoom level of the widget/shell");
 		shell.dispose();
 	}
 
@@ -66,7 +65,7 @@ class GCWin32Tests {
 		GC gc = GC.win32_new(shell, new GCData());
 		gc.getGCData().nativeZoom = zoom * scalingFactor;
 		gc.getGCData().lineWidth = 10;
-		assertEquals("Drawn elements should scale to the right value", gc.getGCData().lineWidth, gc.getLineWidth() * scalingFactor, 0);
+		assertEquals(gc.getGCData().lineWidth, gc.getLineWidth() * scalingFactor, 0, "Drawn elements should scale to the right value");
 	}
 
 	/**
@@ -154,13 +153,8 @@ class GCWin32Tests {
 	/**
 	 * U+FFFE is a Unicode non-character that no standard font has a glyph for.
 	 * Appending it to a string makes an advanced GC lay that string out with
-	 * GDI+ instead of letting GDI compute the glyph positions.
-	 * <p>
-	 * Since GDI+ text layout became the default for advanced GCs, this is no
-	 * longer strictly required. It is kept deliberately so that the tab stop
-	 * tests exercise the GDI+ layout path irrespective of the state of the
-	 * {@code useGDITextRenderingWithGDIP} system property, which exists to
-	 * switch back to GDI-computed glyph positions.
+	 * GDI+ instead of letting GDI compute the glyph positions, which is how the
+	 * tab stop tests reach the GDI+ layout path.
 	 */
 	private static final String UNSUPPORTED_GLYPH = String.valueOf((char) 0xFFFE);
 
@@ -551,6 +545,41 @@ class GCWin32Tests {
 				() -> assertNotNull(gdiInkBounds, "GDI rendering must draw visible text")
 			);
 			assertWithinTolerance("kerning-sensitive text ink width", gdipInkBounds.width, gdiInkBounds.width, 0.3);
+		} finally {
+			image.dispose();
+		}
+	}
+
+	/**
+	 * Verifies that an advanced GC advances digits exactly like a plain,
+	 * non-advanced GC does, which serves as the reference.
+	 * <p>
+	 * Digits are the most sensitive probe for a layout engine's glyph advances:
+	 * a font's figures usually all share a single advance, so a per-glyph error
+	 * does not average out over a string but accumulates in one direction and
+	 * shows up as visibly irregular gaps. Unlike the tolerant comparisons for
+	 * proportional text, this is therefore asserted exactly, up to the rounding
+	 * of the two extents.
+	 */
+	@ParameterizedTest
+	@MethodSource("tabStopTestFonts")
+	public void drawTextDigitAdvancesMatchGdi(String fontName) {
+		Display display = Display.getDefault();
+		Image image = new Image(display, 600, 60);
+		String digits = "01234567890123456789";
+		try {
+			for (int size : new int[] { 9, 12, 16 }) {
+				Font font = new Font(display, fontName, size, SWT.NORMAL);
+				try {
+					int advancedWidth = withGC(image, font, true, gc -> gc.textExtent(digits, SWT.NONE).x);
+					int gdiWidth = withGC(image, font, false, gc -> gc.textExtent(digits, SWT.NONE).x);
+					assertWithinRoundingTolerance(gdiWidth, advancedWidth,
+							"an advanced GC must advance digits like a non-advanced one for font " + fontName
+							+ " at " + size + "pt");
+				} finally {
+					font.dispose();
+				}
+			}
 		} finally {
 			image.dispose();
 		}

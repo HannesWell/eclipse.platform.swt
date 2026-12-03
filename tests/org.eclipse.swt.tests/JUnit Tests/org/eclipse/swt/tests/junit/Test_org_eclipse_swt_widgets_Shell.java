@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2025 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -23,24 +23,32 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.SelectionAdapter;
 import org.eclipse.swt.events.SelectionEvent;
 import org.eclipse.swt.events.ShellEvent;
 import org.eclipse.swt.events.ShellListener;
+import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.Point;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.graphics.Region;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Shell;
@@ -549,6 +557,22 @@ public void test_setEnabledZ() {
 }
 
 @Test
+public void test_setEnabled_controlsKeepTakingFocus() {
+	// Disabling the shell while one of its controls has the focus must not leave the
+	// controls unable to take the focus once the shell is enabled again
+	shell.setLayout(new FillLayout());
+	Text text1 = new Text(shell, SWT.BORDER);
+	Text text2 = new Text(shell, SWT.BORDER);
+	shell.setSize(200, 100);
+	SwtTestUtil.openShell(shell);
+	assertTrue(text1.forceFocus());
+	shell.setEnabled(false);
+	shell.setEnabled(true);
+	assertTrue(text2.forceFocus());
+	assertTrue(text2.isFocusControl());
+}
+
+@Test
 public void test_setImeInputModeI() {
 	shell.setImeInputMode(SWT.NONE);
 	assertEquals(SWT.NONE, shell.getImeInputMode());
@@ -755,6 +779,7 @@ public void a_test_setRegion() {
 	assertTrue(shell2.getRegion().isDisposed());
 	shell2.setRegion(null);
 	assertNull(shell2.getRegion());
+	shell2.dispose();
 }
 @Override
 @Test
@@ -819,6 +844,33 @@ public void test_setSizeLorg_eclipse_swt_graphics_Point() {
 			newSize.y -= 100;
 		}
 	}
+}
+
+// See https://github.com/eclipse-platform/eclipse.platform.swt/issues/3597
+@Test
+public void test_setSize_ownedShellNotConstrainedByOwnerBounds() throws InterruptedException {
+	shell.setSize(500, 500);
+	shell.open();
+
+	int ownerHeight = shell.getSize().y;
+	int ownerWidth = shell.getSize().x;
+	testShell.open();
+
+	// Make shell vertically exceed parent shell bounds
+	int requestedHeight = 100;
+	testShell.setLocation(0, ownerHeight - requestedHeight + 1);
+	testShell.setSize(200, requestedHeight);
+	SwtTestUtil.processEvents(10000, () -> testShell.getSize().y == requestedHeight);
+	assertEquals(requestedHeight, testShell.getSize().y,
+			"Owned Shell height must not be constrained by owner Shell bounds");
+
+	// Make shell horizontally exceed parent shell bounds
+	int requestedWidth = 100;
+	testShell.setLocation(ownerWidth - requestedWidth + 1, 0);
+	testShell.setSize(requestedWidth, 200);
+	SwtTestUtil.processEvents(10000, () -> testShell.getSize().x == requestedWidth);
+	assertEquals(requestedWidth, testShell.getSize().x,
+			"Owned Shell width must not be constrained by owner Shell bounds");
 }
 
 private void assertShellProperlySized(Shell shell, Point expectedSize) {
@@ -1036,6 +1088,36 @@ public void test_Issue450_NoShellActivateOnSetFocus() {
 }
 
 @Test
+public void test_onTopChildShellDisposedInFocusOut() throws InterruptedException {
+	shell.setLayout(new FillLayout());
+	Text text = new Text(shell, SWT.BORDER);
+	shell.open();
+	SwtTestUtil.processEvents();
+
+	Shell popup = new Shell(shell, SWT.ON_TOP | SWT.TOOL);
+	popup.setLayout(new FillLayout());
+	Text popupText = new Text(popup, SWT.BORDER);
+	popup.setSize(100, 100);
+	// Close when the focus leaves, as popups do
+	popupText.addListener(SWT.FocusOut, e -> popup.dispose());
+	popup.open();
+	popupText.forceFocus();
+	SwtTestUtil.processEvents();
+
+	text.forceFocus();
+	SwtTestUtil.processEvents(1000, popup::isDisposed);
+	assertTrue(popup.isDisposed());
+}
+
+@Test
+public void test_onTopShellWithOnTopParentAndGrandparent() {
+	Shell level1 = new Shell(shell, SWT.ON_TOP);
+	Shell level2 = new Shell(level1, SWT.ON_TOP);
+	Shell level3 = new Shell(level2, SWT.ON_TOP);
+	assertSame(level2, level3.getParent());
+}
+
+@Test
 @Override
 public void test_setLocationLorg_eclipse_swt_graphics_Point() {
 	//Setting location for Windows is not supported in GTK4
@@ -1053,5 +1135,270 @@ public void test_setLocationII() {
 		return;
 	}
 	super.test_setLocationII();
+}
+
+@Test
+public void test_onTopChildShellDeactivatedByFocusInParent() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isGTK4(), "an ON_TOP child shell is a GtkPopover only on GTK4");
+	Display display = shell.getDisplay();
+	shell.setLayout(new FillLayout());
+	Text text = new Text(shell, SWT.BORDER);
+	shell.open();
+	SwtTestUtil.processEvents();
+
+	Shell popup = new Shell(shell, SWT.ON_TOP | SWT.TOOL);
+	popup.setLayout(new FillLayout());
+	new Text(popup, SWT.BORDER);
+	popup.setSize(100, 100);
+	AtomicInteger deactivated = new AtomicInteger();
+	// Close on deactivation, as popups do
+	popup.addListener(SWT.Deactivate, e -> {
+		deactivated.incrementAndGet();
+		popup.dispose();
+	});
+	SwtTestUtil.waitShellActivate(popup::open, popup);
+	assertSame(popup, display.getActiveShell());
+
+	text.forceFocus();
+	SwtTestUtil.processEvents(1000, popup::isDisposed);
+	assertEquals(1, deactivated.get());
+	assertTrue(popup.isDisposed());
+	assertTrue(text.isFocusControl());
+}
+
+@Test
+public void test_degenerateSizeDoesNotExpandShell() {
+	// A bordered popup asked for a height of 0 used to be allocated -1, which GTK rejects,
+	// so it fell back to its natural size with its content never laid out. See issue 3539.
+	// GTK4 backs these shells with a GtkPopover, which never went through that box maths
+	// and enforces a minimum height of its own.
+	assumeTrue(SwtTestUtil.isGTK && !SwtTestUtil.isGTK4());
+	Shell popup = new Shell(shell, SWT.TOOL | SWT.ON_TOP);
+	popup.setLayout(new FillLayout());
+	Button child = new Button(popup, SWT.PUSH);
+	child.setText("some content that is clearly taller than two pixels");
+	popup.setSize(228, 0);
+	popup.setVisible(true);
+	SwtTestUtil.processEvents();
+	Rectangle clientArea = popup.getClientArea();
+	popup.dispose();
+	assertTrue(clientArea.height >= 0, "negative client area: " + clientArea);
+	assertTrue(clientArea.height <= 2, "shell expanded to its natural size: " + clientArea);
+}
+
+private Shell openSizedShell(int width, int height) throws InterruptedException {
+	Shell sized = new Shell(shell.getDisplay(), SWT.SHELL_TRIM);
+	boolean opened = false;
+	try {
+		sized.setSize(width, height);
+		sized.open();
+		assertEventuallySize(sized, width, height);
+		opened = true;
+	} finally {
+		if (!opened) {
+			sized.dispose();
+		}
+	}
+	return sized;
+}
+
+private static void assertEventuallySize(Shell sized, int width, int height) throws InterruptedException {
+	Point expected = new Point(width, height);
+	SwtTestUtil.processEvents();
+	SwtTestUtil.processEvents(10000, () -> sized.getSize().equals(expected));
+	assertEquals(expected, sized.getSize());
+}
+
+@Test
+public void test_open_keepsRequestedSize() throws InterruptedException {
+	openSizedShell(400, 300).dispose();
+}
+
+@Test
+public void test_setMinimumSizeII_getMinimumSize() {
+	Shell sized = new Shell(shell.getDisplay(), SWT.SHELL_TRIM);
+	try {
+		sized.setMinimumSize(300, 200);
+		assertEquals(new Point(300, 200), sized.getMinimumSize());
+		sized.setMinimumSize(new Point(250, 150));
+		assertEquals(new Point(250, 150), sized.getMinimumSize());
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMinimumSizeLorg_eclipse_swt_graphics_Point_null() {
+	assertThrows(IllegalArgumentException.class, () -> testShell.setMinimumSize(null));
+}
+
+@Test
+public void test_setMaximumSizeLorg_eclipse_swt_graphics_Point_null() {
+	assertThrows(IllegalArgumentException.class, () -> testShell.setMaximumSize(null));
+}
+
+@Test
+public void test_setMinimumSizeII_clampedToTrim() {
+	assumeFalse(SwtTestUtil.isCocoa, "Cocoa does not clamp the minimum size to the trim");
+	Shell sized = new Shell(shell.getDisplay(), SWT.SHELL_TRIM);
+	try {
+		sized.setMinimumSize(0, 0);
+		Point trimmed = sized.getMinimumSize();
+		assertTrue(trimmed.x > 0 && trimmed.y > 0, "minimum size not clamped to the trim: " + trimmed);
+		if (SwtTestUtil.isGTK) {
+			Rectangle trim = sized.computeTrim(0, 0, 0, 0);
+			assertTrue(trimmed.x >= trim.width && trimmed.y >= trim.height, "minimum size " + trimmed + " smaller than the trim " + trim);
+		}
+		sized.setMinimumSize(1, 1);
+		assertEquals(trimmed, sized.getMinimumSize());
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMaximumSizeII_getMaximumSize() {
+	assumeFalse(SwtTestUtil.isGTK4(), "GTK4 has no maximum window size");
+	Shell sized = new Shell(shell.getDisplay(), SWT.SHELL_TRIM);
+	try {
+		sized.setMaximumSize(700, 600);
+		assertEquals(new Point(700, 600), sized.getMaximumSize());
+		sized.setMaximumSize(new Point(650, 550));
+		assertEquals(new Point(650, 550), sized.getMaximumSize());
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMinimumSizeII_setSizeBelowMinimumIsClamped() throws InterruptedException {
+	Shell sized = openSizedShell(400, 300);
+	try {
+		sized.setMinimumSize(300, 250);
+		sized.setSize(100, 100);
+		assertEventuallySize(sized, 300, 250);
+		sized.setSize(350, 280);
+		assertEventuallySize(sized, 350, 280);
+		sized.setBounds(10, 10, 120, 90);
+		assertEventuallySize(sized, 300, 250);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMaximumSizeII_setSizeAboveMaximumIsClamped() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isGTK && !SwtTestUtil.isGTK4(), "clamping a programmatic resize to the maximum size is only covered on GTK3");
+	Shell sized = openSizedShell(400, 300);
+	try {
+		sized.setMaximumSize(500, 400);
+		sized.setSize(800, 600);
+		assertEventuallySize(sized, 500, 400);
+		sized.setSize(450, 350);
+		assertEventuallySize(sized, 450, 350);
+		sized.setBounds(10, 10, 700, 550);
+		assertEventuallySize(sized, 500, 400);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMinimumSizeII_growsOpenShell() throws InterruptedException {
+	Shell sized = openSizedShell(300, 200);
+	try {
+		sized.setMinimumSize(450, 350);
+		assertEventuallySize(sized, 450, 350);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMaximumSizeII_shrinksOpenShell() throws InterruptedException {
+	assumeFalse(SwtTestUtil.isGTK4(), "GTK4 has no maximum window size");
+	Shell sized = openSizedShell(600, 500);
+	try {
+		sized.setMaximumSize(400, 300);
+		assertEventuallySize(sized, 400, 300);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMinimumSizeII_resetAllowsSmallerSize() throws InterruptedException {
+	Shell sized = openSizedShell(400, 300);
+	try {
+		sized.setMinimumSize(350, 250);
+		sized.setSize(100, 100);
+		assertEventuallySize(sized, 350, 250);
+		sized.setMinimumSize(0, 0);
+		sized.setSize(200, 150);
+		assertEventuallySize(sized, 200, 150);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMaximumSizeII_resetAllowsLargerSize() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isGTK && !SwtTestUtil.isGTK4(), "resetting the maximum size with 0 is only covered on GTK3");
+	Shell sized = openSizedShell(400, 300);
+	try {
+		sized.setMaximumSize(450, 350);
+		sized.setSize(600, 500);
+		assertEventuallySize(sized, 450, 350);
+		sized.setMaximumSize(0, 0);
+		sized.setSize(600, 500);
+		assertEventuallySize(sized, 600, 500);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_setMinimumSizeII_setMaximumSizeII_bothHold() throws InterruptedException {
+	assumeTrue(SwtTestUtil.isGTK && !SwtTestUtil.isGTK4(), "clamping a programmatic resize to the maximum size is only covered on GTK3");
+	Shell sized = openSizedShell(400, 300);
+	try {
+		sized.setMinimumSize(300, 250);
+		sized.setMaximumSize(500, 400);
+		sized.setSize(100, 100);
+		assertEventuallySize(sized, 300, 250);
+		sized.setSize(800, 600);
+		assertEventuallySize(sized, 500, 400);
+		sized.setSize(400, 300);
+		assertEventuallySize(sized, 400, 300);
+	} finally {
+		sized.dispose();
+	}
+}
+
+@Test
+public void test_print_drawsShellBackground() {
+	assumeTrue(SwtTestUtil.isCocoa, "the shell background is checked on Cocoa");
+	Shell printed = new Shell(shell.getDisplay(), SWT.NO_TRIM);
+	Image image = new Image(printed.getDisplay(), 300, 200);
+	try {
+		printed.setBackground(printed.getDisplay().getSystemColor(SWT.COLOR_WHITE));
+		printed.setBounds(0, 0, 300, 200);
+		Composite child = new Composite(printed, SWT.NONE);
+		child.setBackground(printed.getDisplay().getSystemColor(SWT.COLOR_RED));
+		child.setBounds(10, 10, 30, 30);
+		printed.open();
+		SwtTestUtil.processEvents();
+		GC gc = new GC(image);
+		gc.setBackground(new Color(255, 0, 255));
+		gc.fillRectangle(0, 0, 300, 200);
+		assertTrue(printed.print(gc));
+		gc.dispose();
+		ImageData data = image.getImageData();
+		assertEquals(new RGB(255, 255, 255), data.palette.getRGB(data.getPixel(150, 100)), "shell background");
+		assertEquals(new RGB(255, 0, 0), data.palette.getRGB(data.getPixel(20, 20)), "child");
+	} finally {
+		image.dispose();
+		printed.dispose();
+	}
 }
 }

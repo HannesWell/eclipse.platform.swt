@@ -29,18 +29,6 @@
   #pragma warning (disable: 4100)
 #endif
 
-#ifndef NO_GdkRectangle_1sizeof
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(GdkRectangle_1sizeof)
-	(JNIEnv *env, jclass that)
-{
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, GdkRectangle_1sizeof_FUNC);
-	rc = (jint)GdkRectangle_sizeof();
-	WebKitGTK_NATIVE_EXIT(env, that, GdkRectangle_1sizeof_FUNC);
-	return rc;
-}
-#endif
-
 #ifndef NO_JSObjectGetProperty
 JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(JSObjectGetProperty)
 	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jlong arg2, jlongArray arg3)
@@ -339,26 +327,6 @@ JNIEXPORT jboolean JNICALL WebKitGTK_NATIVE(jsc_1value_1is_1string)
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, jsc_1value_1is_1string_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_jsc_1value_1is_1typed_1array
-JNIEXPORT jboolean JNICALL WebKitGTK_NATIVE(jsc_1value_1is_1typed_1array)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jboolean rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, jsc_1value_1is_1typed_1array_FUNC);
-/*
-	rc = (jboolean)jsc_value_is_typed_array(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, jsc_value_is_typed_array)
-		if (fp) {
-			rc = (jboolean)((jboolean (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, jsc_1value_1is_1typed_1array_FUNC);
 	return rc;
 }
 #endif
@@ -847,230 +815,6 @@ fail:
 }
 #endif
 
-#ifndef NO_webkit_1dom_1event_1target_1add_1event_1listener
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(webkit_1dom_1event_1target_1add_1event_1listener)
-	(JNIEnv *env, jclass that, jlong arg0, jbyteArray arg1, jlong arg2, jint arg3, jlong arg4)
-{
-	jbyte *lparg1=NULL;
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1event_1target_1add_1event_1listener_FUNC);
-	if (arg1) if ((lparg1 = (*env)->GetByteArrayElements(env, arg1, NULL)) == NULL) goto fail;
-/*
-	rc = (jint)webkit_dom_event_target_add_event_listener(arg0, lparg1, arg2, arg3, arg4);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_event_target_add_event_listener)
-		if (fp) {
-			rc = (jint)((jint (CALLING_CONVENTION*)(jlong, jbyte *, jlong, jint, jlong))fp)(arg0, lparg1, arg2, arg3, arg4);
-		}
-	}
-fail:
-	if (arg1 && lparg1) (*env)->ReleaseByteArrayElements(env, arg1, lparg1, 0);
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1event_1target_1add_1event_1listener_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1alt_1key
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1alt_1key)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1alt_1key_FUNC);
-/*
-	rc = (jint)webkit_dom_mouse_event_get_alt_key(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_alt_key)
-		if (fp) {
-			rc = (jint)((jint (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1alt_1key_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1button
-JNIEXPORT jshort JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1button)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jshort rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1button_FUNC);
-/*
-	rc = (jshort)webkit_dom_mouse_event_get_button(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_button)
-		if (fp) {
-			rc = (jshort)((jshort (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1button_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1ctrl_1key
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1ctrl_1key)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1ctrl_1key_FUNC);
-/*
-	rc = (jint)webkit_dom_mouse_event_get_ctrl_key(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_ctrl_key)
-		if (fp) {
-			rc = (jint)((jint (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1ctrl_1key_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1meta_1key
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1meta_1key)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1meta_1key_FUNC);
-/*
-	rc = (jint)webkit_dom_mouse_event_get_meta_key(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_meta_key)
-		if (fp) {
-			rc = (jint)((jint (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1meta_1key_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1screen_1x
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1screen_1x)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1screen_1x_FUNC);
-/*
-	rc = (jlong)webkit_dom_mouse_event_get_screen_x(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_screen_x)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1screen_1x_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1screen_1y
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1screen_1y)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1screen_1y_FUNC);
-/*
-	rc = (jlong)webkit_dom_mouse_event_get_screen_y(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_screen_y)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1screen_1y_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1mouse_1event_1get_1shift_1key
-JNIEXPORT jint JNICALL WebKitGTK_NATIVE(webkit_1dom_1mouse_1event_1get_1shift_1key)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jint rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1mouse_1event_1get_1shift_1key_FUNC);
-/*
-	rc = (jint)webkit_dom_mouse_event_get_shift_key(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_mouse_event_get_shift_key)
-		if (fp) {
-			rc = (jint)((jint (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1mouse_1event_1get_1shift_1key_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1ui_1event_1get_1char_1code
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1dom_1ui_1event_1get_1char_1code)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1ui_1event_1get_1char_1code_FUNC);
-/*
-	rc = (jlong)webkit_dom_ui_event_get_char_code(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_ui_event_get_char_code)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1ui_1event_1get_1char_1code_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1ui_1event_1get_1detail
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1dom_1ui_1event_1get_1detail)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1ui_1event_1get_1detail_FUNC);
-/*
-	rc = (jlong)webkit_dom_ui_event_get_detail(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_ui_event_get_detail)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1ui_1event_1get_1detail_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1dom_1ui_1event_1get_1key_1code
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1dom_1ui_1event_1get_1key_1code)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1dom_1ui_1event_1get_1key_1code_FUNC);
-/*
-	rc = (jlong)webkit_dom_ui_event_get_key_code(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_dom_ui_event_get_key_code)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1dom_1ui_1event_1get_1key_1code_FUNC);
-	return rc;
-}
-#endif
-
 #ifndef NO_webkit_1download_1cancel
 JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1download_1cancel)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -1145,26 +889,6 @@ JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1download_1get_1response)
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1download_1get_1response_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1download_1get_1type
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1download_1get_1type)
-	(JNIEnv *env, jclass that)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1download_1get_1type_FUNC);
-/*
-	rc = (jlong)webkit_download_get_type();
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_download_get_type)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)())fp)();
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1download_1get_1type_FUNC);
 	return rc;
 }
 #endif
@@ -1252,62 +976,56 @@ fail:
 #endif
 
 #ifndef NO_webkit_1find_1controller_1search_1finish
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1finish)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1finish)
 	(JNIEnv *env, jclass that, jlong arg0)
 {
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1find_1controller_1search_1finish_FUNC);
 /*
-	rc = (jlong)webkit_find_controller_search_finish(arg0);
+	webkit_find_controller_search_finish(arg0);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_find_controller_search_finish)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
+			((void (CALLING_CONVENTION*)(jlong))fp)(arg0);
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1find_1controller_1search_1finish_FUNC);
-	return rc;
 }
 #endif
 
 #ifndef NO_webkit_1find_1controller_1search_1next
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1next)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1next)
 	(JNIEnv *env, jclass that, jlong arg0)
 {
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1find_1controller_1search_1next_FUNC);
 /*
-	rc = (jlong)webkit_find_controller_search_next(arg0);
+	webkit_find_controller_search_next(arg0);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_find_controller_search_next)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
+			((void (CALLING_CONVENTION*)(jlong))fp)(arg0);
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1find_1controller_1search_1next_FUNC);
-	return rc;
 }
 #endif
 
 #ifndef NO_webkit_1find_1controller_1search_1previous
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1previous)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1find_1controller_1search_1previous)
 	(JNIEnv *env, jclass that, jlong arg0)
 {
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1find_1controller_1search_1previous_FUNC);
 /*
-	rc = (jlong)webkit_find_controller_search_previous(arg0);
+	webkit_find_controller_search_previous(arg0);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_find_controller_search_previous)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
+			((void (CALLING_CONVENTION*)(jlong))fp)(arg0);
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1find_1controller_1search_1previous_FUNC);
-	return rc;
 }
 #endif
 
@@ -1550,26 +1268,24 @@ JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1navigation_1policy_1decision_1g
 #endif
 
 #ifndef NO_webkit_1network_1session_1allow_1tls_1certificate_1for_1host
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1network_1session_1allow_1tls_1certificate_1for_1host)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1network_1session_1allow_1tls_1certificate_1for_1host)
 	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jbyteArray arg2)
 {
 	jbyte *lparg2=NULL;
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1network_1session_1allow_1tls_1certificate_1for_1host_FUNC);
 	if (arg2) if ((lparg2 = (*env)->GetByteArrayElements(env, arg2, NULL)) == NULL) goto fail;
 /*
-	rc = (jlong)webkit_network_session_allow_tls_certificate_for_host(arg0, arg1, lparg2);
+	webkit_network_session_allow_tls_certificate_for_host(arg0, arg1, lparg2);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_network_session_allow_tls_certificate_for_host)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong, jlong, jbyte *))fp)(arg0, arg1, lparg2);
+			((void (CALLING_CONVENTION*)(jlong, jlong, jbyte *))fp)(arg0, arg1, lparg2);
 		}
 	}
 fail:
 	if (arg2 && lparg2) (*env)->ReleaseByteArrayElements(env, arg2, lparg2, 0);
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1network_1session_1allow_1tls_1certificate_1for_1host_FUNC);
-	return rc;
 }
 #endif
 
@@ -1684,26 +1400,6 @@ JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1policy_1decision_1ignore)
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1policy_1decision_1ignore_FUNC);
-}
-#endif
-
-#ifndef NO_webkit_1response_1policy_1decision_1get_1request
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1response_1policy_1decision_1get_1request)
-	(JNIEnv *env, jclass that, jlong arg0)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1response_1policy_1decision_1get_1request_FUNC);
-/*
-	rc = (jlong)webkit_response_policy_decision_get_request(arg0);
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_response_policy_decision_get_request)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong))fp)(arg0);
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1response_1policy_1decision_1get_1request_FUNC);
-	return rc;
 }
 #endif
 
@@ -1916,22 +1612,20 @@ JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1uri_1scheme_1request_1get_1web_
 #endif
 
 #ifndef NO_webkit_1user_1content_1manager_1add_1script
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1user_1content_1manager_1add_1script)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1user_1content_1manager_1add_1script)
 	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
 {
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1user_1content_1manager_1add_1script_FUNC);
 /*
-	rc = (jlong)webkit_user_content_manager_add_script(arg0, arg1);
+	webkit_user_content_manager_add_script(arg0, arg1);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_user_content_manager_add_script)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong, jlong))fp)(arg0, arg1);
+			((void (CALLING_CONVENTION*)(jlong, jlong))fp)(arg0, arg1);
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1user_1content_1manager_1add_1script_FUNC);
-	return rc;
 }
 #endif
 
@@ -2018,26 +1712,24 @@ fail:
 #endif
 
 #ifndef NO_webkit_1web_1context_1allow_1tls_1certificate_1for_1host
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1web_1context_1allow_1tls_1certificate_1for_1host)
+JNIEXPORT void JNICALL WebKitGTK_NATIVE(webkit_1web_1context_1allow_1tls_1certificate_1for_1host)
 	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jbyteArray arg2)
 {
 	jbyte *lparg2=NULL;
-	jlong rc = 0;
 	WebKitGTK_NATIVE_ENTER(env, that, webkit_1web_1context_1allow_1tls_1certificate_1for_1host_FUNC);
 	if (arg2) if ((lparg2 = (*env)->GetByteArrayElements(env, arg2, NULL)) == NULL) goto fail;
 /*
-	rc = (jlong)webkit_web_context_allow_tls_certificate_for_host(arg0, arg1, lparg2);
+	webkit_web_context_allow_tls_certificate_for_host(arg0, arg1, lparg2);
 */
 	{
 		WebKitGTK_LOAD_FUNCTION(fp, webkit_web_context_allow_tls_certificate_for_host)
 		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)(jlong, jlong, jbyte *))fp)(arg0, arg1, lparg2);
+			((void (CALLING_CONVENTION*)(jlong, jlong, jbyte *))fp)(arg0, arg1, lparg2);
 		}
 	}
 fail:
 	if (arg2 && lparg2) (*env)->ReleaseByteArrayElements(env, arg2, lparg2, 0);
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1web_1context_1allow_1tls_1certificate_1for_1host_FUNC);
-	return rc;
 }
 #endif
 
@@ -2097,26 +1789,6 @@ JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1web_1context_1get_1security_1ma
 		}
 	}
 	WebKitGTK_NATIVE_EXIT(env, that, webkit_1web_1context_1get_1security_1manager_FUNC);
-	return rc;
-}
-#endif
-
-#ifndef NO_webkit_1web_1context_1get_1type
-JNIEXPORT jlong JNICALL WebKitGTK_NATIVE(webkit_1web_1context_1get_1type)
-	(JNIEnv *env, jclass that)
-{
-	jlong rc = 0;
-	WebKitGTK_NATIVE_ENTER(env, that, webkit_1web_1context_1get_1type_FUNC);
-/*
-	rc = (jlong)webkit_web_context_get_type();
-*/
-	{
-		WebKitGTK_LOAD_FUNCTION(fp, webkit_web_context_get_type)
-		if (fp) {
-			rc = (jlong)((jlong (CALLING_CONVENTION*)())fp)();
-		}
-	}
-	WebKitGTK_NATIVE_EXIT(env, that, webkit_1web_1context_1get_1type_FUNC);
 	return rc;
 }
 #endif

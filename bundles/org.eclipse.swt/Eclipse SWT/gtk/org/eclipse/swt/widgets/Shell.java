@@ -124,14 +124,20 @@ import org.eclipse.swt.internal.gtk4.*;
  * @noextend This class is not intended to be subclassed by clients.
  */
 public class Shell extends Decorations {
-	long shellHandle, tooltipsHandle, tooltipWindow, group, modalGroup;
+	long shellHandle, tooltipsHandle, group, modalGroup;
 	boolean mapped, moved, resized, opened, fullScreen, showWithParent, modified, center;
 	/**
 	 * On GTK4 an ON_TOP child Shell is backed by a GtkPopover to enable positioning by the client.
 	 */
 	boolean popover;
+	/* GTK4: whether this window got SWT.Activate without a matching SWT.Deactivate yet */
+	boolean activated;
+	long activateGesture;
 	int oldX, oldY, oldWidth, oldHeight;
-	GeometryInterface geometry;
+	long shapedProvider;
+	int minimumWidth, minimumHeight, maximumWidth, maximumHeight;
+	/* GTK3: client-side decoration size from the last allocation, -1 before the first one */
+	int decorationWidth = -1, decorationHeight = -1;
 	Control lastActive;
 	ToolTip [] toolTips;
 	boolean ignoreFocusOut, ignoreFocusIn;
@@ -293,12 +299,6 @@ Shell (Display display, Shell parent, int style, long handle, boolean embedded) 
 			shellHandle = handle;
 			state |= FOREIGN_HANDLE;
 		}
-	}
-	if(!GTK.GTK4) {
-		geometry = new GdkGeometry();
-	}
-	else {
-		geometry = new SWTGeometry();
 	}
 	reskinWidget();
 	createWidget (0);
@@ -484,9 +484,7 @@ void addToolTip (ToolTip toolTip) {
 }
 
 /**
- * Resize the shell based on the trim width and height. Trim width and height
- * adjustments are read from '$HOME/.swt/trims.prefs' for each trim style. If
- * such a file does not exist then the trim values are queried from GTK.
+ * GTK4 only: resize the shell based on the trim width and height.
  *
  * Note that we are trying to resize the shell which is already open. Shell
  * already has width and height, Which is either set by setSize()/setBounds() or
@@ -497,35 +495,17 @@ void addToolTip (ToolTip toolTip) {
  * @param heightHint Current height of the shell that is already open.
  */
 void adjustTrim (int widthHint, int heightHint) {
-	if (display.ignoreTrim) return;
+	// GTK3 cannot measure the trim reliably once the shell is shown, so it keeps the initial guess
+	if (!GTK.GTK4 || display.ignoreTrim) return;
 	GtkAllocation allocation = new GtkAllocation ();
 	GTK.gtk_widget_get_allocation (shellHandle, allocation);
 	int width = allocation.width;
 	int height = allocation.height;
 
-	//Ask Gtk for actual window frame extents
-	GdkRectangle rect = new GdkRectangle ();
-	if (!GTK.GTK4) {
-		long window = gtk_widget_get_window (shellHandle);
-		GDK.gdk_window_get_frame_extents (window, rect);
-
-		// Gtk returns default window dimensions as {0,0,1,1} if the window is not
-		// ready. If GTK returns window dimensions we can use it, if not, we will use
-		// "requested" shell size as returned by gtk_window_resize() in setVisible().
-		// See https://github.com/eclipse-platform/eclipse.platform.swt/issues/1161
-		if (rect.width > 1 || rect.height > 1) {
-			widthHint = rect.width;
-			heightHint = rect.height;
-		}
-	}
-
-
 	int trimWidth = Math.max (0, widthHint - width);
 	int trimHeight = Math.max (0, heightHint - height);
 	/*
-	* Bug in GTK.  gdk_window_get_frame_extents() fails for various window
-	* managers, causing a large incorrect value to be returned as the trim.
-	* The fix is to ignore the returned trim values if they are too large.
+	* Ignore the trim values if they are too large.
 	*
 	* Additionally, ignore trim for Shells with SWT.RESIZE and SWT.ON_TOP set.
 	* See bug 319612.
@@ -658,6 +638,20 @@ void bringToTop (boolean force) {
 	}
 	display.activeShell = this;
 	display.activePending = true;
+}
+
+@Override
+long dpiChanged (long object, long arg0) {
+	// Only the window changes the global zoom, children report their scale while being attached
+	if (object == shellHandle && !popover) {
+		if (display.dpiChanged (GTK.gtk_widget_get_scale_factor (shellHandle))) {
+			Event event = new Event ();
+			event.detail = DPIUtil.getDeviceZoom ();
+			event.doit = true;
+			notifyListeners (SWT.ZoomChanged, event);
+		}
+	}
+	return super.dpiChanged (object, arg0);
 }
 
 /**
@@ -846,7 +840,7 @@ void createHandle (int index) {
 					if (OS.isWayland()) {
 						Composite topLevelParent = parent;
 						while (topLevelParent != null && (topLevelParent.style & SWT.ON_TOP) != 0) {
-							topLevelParent = parent.getParent();
+							topLevelParent = topLevelParent.getParent();
 						}
 						// transient parent must be the a toplevel window to position correctly
 						if (topLevelParent != null) {
@@ -938,56 +932,6 @@ void createHandle (int index) {
 }
 
 @Override
-long filterProc (long xEvent, long gdkEvent, long data2) {
-	if (OS.isWayland()) return 0;
-	int eventType = OS.X_EVENT_TYPE (xEvent);
-	if (eventType != OS.FocusOut && eventType != OS.FocusIn) return 0;
-	XFocusChangeEvent xFocusEvent = new XFocusChangeEvent();
-	OS.memmove (xFocusEvent, xEvent, XFocusChangeEvent.sizeof);
-	switch (eventType) {
-		case OS.FocusIn:
-			if (xFocusEvent.mode == OS.NotifyNormal || xFocusEvent.mode == OS.NotifyWhileGrabbed) {
-				switch (xFocusEvent.detail) {
-					case OS.NotifyNonlinear:
-					case OS.NotifyNonlinearVirtual:
-					case OS.NotifyAncestor:
-						display.activeShell = this;
-						display.activePending = false;
-						sendEvent (SWT.Activate);
-						if (isDisposed ()) return 0;
-						if (isCustomResize ()) {
-							GDK.gdk_window_invalidate_rect (gtk_widget_get_window (shellHandle), null, false);
-						}
-						break;
-				}
-			}
-			break;
-		case OS.FocusOut:
-			if (xFocusEvent.mode == OS.NotifyNormal || xFocusEvent.mode == OS.NotifyWhileGrabbed) {
-				switch (xFocusEvent.detail) {
-					case OS.NotifyNonlinear:
-					case OS.NotifyNonlinearVirtual:
-					case OS.NotifyVirtual:
-						Display display = this.display;
-						sendEvent (SWT.Deactivate);
-						setActiveControl (null);
-						if (display.activeShell == this) {
-							display.activeShell = null;
-							display.activePending = false;
-						}
-						if (isDisposed ()) return 0;
-						if (isCustomResize ()) {
-							GDK.gdk_window_invalidate_rect (gtk_widget_get_window (shellHandle), null, false);
-						}
-						break;
-				}
-			}
-			break;
-	}
-	return 0;
-}
-
-@Override
 Control findBackgroundControl () {
 	return (state & BACKGROUND) != 0 || backgroundImage != null ? this : null;
 }
@@ -1050,16 +994,42 @@ void hookEvents () {
 		if (!popover) {
 			OS.g_signal_connect_closure (shellHandle, OS.close_request, display.getClosure (CLOSE_REQUEST), false);
 			OS.g_signal_connect(shellHandle, OS.notify_is_active, display.windowActiveProc, FOCUS_IN);
+			OS.g_signal_connect(shellHandle, OS.notify_focus_widget, display.notifyProc, Widget.NOTIFY_FOCUS_WIDGET);
 		}
 		long keyController = GTK4.gtk_event_controller_key_new();
 		GTK4.gtk_widget_add_controller(shellHandle, keyController);
 		GTK.gtk_event_controller_set_propagation_phase(keyController, GTK.GTK_PHASE_TARGET);
 		OS.g_signal_connect (keyController, OS.key_pressed, display.keyPressReleaseProc, KEY_PRESSED);
 
+		/*
+		 * GTK4 runs the mnemonics of the window's labels (e.g. the menu bar items) in
+		 * the capture phase, before the focus control sees the key. It also matches
+		 * them after dropping the consumed Shift, so Alt+Shift+A activated "Se&arch"
+		 * instead of reaching an Alt+Shift+A key binding. Run them in the bubble phase,
+		 * after the focus control, as GTK3 does.
+		 */
+		long mnemonicController = findMnemonicShortcutController();
+		if (mnemonicController != 0) {
+			GTK.gtk_event_controller_set_propagation_phase(mnemonicController, GTK.GTK_PHASE_BUBBLE);
+		}
+
 		long focusController = GTK4.gtk_event_controller_focus_new();
 		GTK4.gtk_widget_add_controller(shellHandle, focusController);
 		OS.g_signal_connect(focusController, OS.enter, display.focusProc, FOCUS_IN);
 		OS.g_signal_connect(focusController, OS.leave, display.focusProc, FOCUS_OUT);
+
+		if (popover) {
+			/*
+			 * A press inside a popover moves the keyboard focus into it, and the previous focus
+			 * control gets FocusOut before this shell is focused. Activate it first, like a click
+			 * activates an ON_TOP shell on X11, so that listeners see it as the active shell.
+			 */
+			activateGesture = GTK4.gtk_gesture_click_new();
+			GTK.gtk_event_controller_set_propagation_phase(activateGesture, GTK.GTK_PHASE_CAPTURE);
+			GTK.gtk_gesture_single_set_button(activateGesture, 0);
+			GTK4.gtk_widget_add_controller(shellHandle, activateGesture);
+			OS.g_signal_connect(activateGesture, OS.pressed, display.gesturePressReleaseProc, GESTURE_PRESSED);
+		}
 
 		long enterLeaveController = GTK4.gtk_event_controller_motion_new();
 		GTK4.gtk_widget_add_controller(shellHandle, enterLeaveController);
@@ -1091,8 +1061,11 @@ void hookEvents () {
 			OS.g_signal_connect_closure_by_id (shellHandle, display.signalIds [LEAVE_NOTIFY_EVENT], 0, display.getClosure (LEAVE_NOTIFY_EVENT), false);
 
 			OS.g_signal_connect_closure_by_id (shellHandle, display.signalIds [EXPOSE_EVENT], 0, display.getClosure (EXPOSE_EVENT), false);
-			OS.g_signal_connect_closure_by_id (shellHandle, display.signalIds [BUTTON_PRESS_EVENT], 0, display.getClosure (BUTTON_PRESS_EVENT), false);
 		}
+	}
+	// The grab from bringToTop() redirects presses on other shells here
+	if (!GTK.GTK4 && (isCustomResize () || requiresUngrab ())) {
+		OS.g_signal_connect_closure_by_id (shellHandle, display.signalIds [BUTTON_PRESS_EVENT], 0, display.getClosure (BUTTON_PRESS_EVENT), false);
 	}
 }
 
@@ -1375,8 +1348,8 @@ public boolean getMaximized () {
  */
 public Point getMinimumSize () {
 	checkWidget ();
-	int width = Math.max (1, geometry.getMinWidth() + trimWidth ());
-	int height = Math.max (1, geometry.getMinHeight() + trimHeight ());
+	int width = Math.max (1, minimumWidth + trimWidth ());
+	int height = Math.max (1, minimumHeight + trimHeight ());
 	return new Point (width, height);
 }
 
@@ -1402,8 +1375,8 @@ public Point getMaximumSize () {
 		// A possibility might be size_allocate
 		return new Point(Integer.MAX_VALUE, Integer.MAX_VALUE);
 	}
-	int width = Math.min (Integer.MAX_VALUE, geometry.getMaxWidth() + trimWidth ());
-	int height = Math.min (Integer.MAX_VALUE, geometry.getMaxHeight() + trimHeight ());
+	int width = Math.min (Integer.MAX_VALUE, maximumWidth + trimWidth ());
+	int height = Math.min (Integer.MAX_VALUE, maximumHeight + trimHeight ());
 	return new Point (width, height);
 }
 
@@ -1557,6 +1530,15 @@ public Shell [] getShells () {
 }
 
 @Override
+int gtk_gesture_press_event (long gesture, int n_press, double x, double y, long event) {
+	if (gesture == activateGesture) {
+		if ((style & SWT.NO_FOCUS) == 0) bringToTop (true);
+		return GTK4.GTK_EVENT_SEQUENCE_NONE;
+	}
+	return super.gtk_gesture_press_event (gesture, n_press, x, y, event);
+}
+
+@Override
 long gtk3_button_press_event (long widget, long event) {
 	if (widget == shellHandle) {
 		if (isCustomResize ()) {
@@ -1583,18 +1565,68 @@ long gtk3_button_press_event (long widget, long event) {
 				display.resizeBoundsHeight = allocation.height;
 			}
 		}
-		/**
-		 *  Feature in GTK: This handles ungrabbing the keyboard focus from a SWT.ON_TOP window
-		 *  if it has editable fields and is running Wayland. Refer to bug 515773.
-		 */
+		// Wayland: a click outside the grabbing popup is the focus out X11 would send (bug 515773)
 		if (requiresUngrab()) {
-			long seat = GDK.gdk_event_get_seat(event);
-			GDK.gdk_seat_ungrab(seat);
-			GTK3.gtk_grab_remove(shellHandle);
+			long eventWidget = GTK3.gtk_get_event_widget(event);
+			Widget pressedWidget = eventWidget != 0 ? display.getWidget(GTK3.gtk_widget_get_toplevel(eventWidget)) : null;
+			Shell pressed = pressedWidget instanceof Shell ? (Shell) pressedWidget : null;
+			if (!containsShell(pressed)) {
+				// The popups up to the parent popup that contains the press lose the focus
+				Shell keep = parentPopup();
+				while (keep != null && !keep.containsShell(pressed)) keep = keep.parentPopup();
+				if (keep == null) {
+					long seat = GDK.gdk_event_get_seat(event);
+					GDK.gdk_seat_ungrab(seat);
+					// Releasing the seat grab queues another focus out
+					ignoreFocusOutAfterGrab = true;
+				}
+				// Nothing is active meanwhile, so that closing a popup does not activate its parent and grab again
+				display.activeShell = null;
+				display.activePending = false;
+				for (Shell popup = this; popup != null && popup != keep; ) {
+					Shell parentPopup = popup.parentPopup();
+					// The GTK grab is only this popup's, so presses reach the parent popup again
+					GTK3.gtk_grab_remove(popup.shellHandle);
+					popup.grabbedFocus = false;
+					if (!popup.ignoreFocusOut) {
+						popup.sendEvent(SWT.Deactivate);
+						if (!popup.isDisposed()) popup.setActiveControl(null);
+					}
+					popup = parentPopup != null && !parentPopup.isDisposed() ? parentPopup : null;
+				}
+			} else if (isCustomResize()) {
+				long seat = GDK.gdk_event_get_seat(event);
+				GDK.gdk_seat_ungrab(seat);
+				GTK3.gtk_grab_remove(shellHandle);
+				return 0;
+			}
+			// The press activates the popup it hit, as on X11
+			Shell popup = pressed != null && !pressed.isDisposed() && !pressed.requiresUngrab() ? pressed.parentPopup() : pressed;
+			if (popup != null && popup != this && !popup.isDisposed() && popup.requiresUngrab() && popup.isVisible()) {
+				popup.bringToTop(true);
+			}
 		}
 		return 0;
 	}
 	return super.gtk3_button_press_event (widget, event);
+}
+
+/**
+ * Returns whether the shell is this shell or one of its child shells.
+ */
+boolean containsShell (Shell shell) {
+	for (; shell != null; shell = shell.parent != null ? shell.parent._getShell() : null) {
+		if (shell == this) return true;
+	}
+	return false;
+}
+
+/**
+ * Returns the focusable ON_TOP shell that this shell is a child of, or null.
+ */
+Shell parentPopup () {
+	Shell shell = isMappedToPopup() ? parent._getShell() : null;
+	return shell != null && !shell.isDisposed() && shell.requiresUngrab() ? shell : null;
 }
 
 @Override
@@ -1687,15 +1719,30 @@ long gtk_focus_in_event (long widget, long event) {
 	if (widget != shellHandle) {
 		return super.gtk_focus_in_event (widget, event);
 	}
+	// GTK4: the popover holding the focus was activated instead, see popoverFocusChanged()
+	if (GTK.GTK4 && focusPopover () != null) return 0;
 	display.activeShell = this;
 	display.activePending = false;
+	activated = true;
 	if (!ignoreFocusIn) {
 		sendEvent (SWT.Activate);
 	} else {
 		ignoreFocusIn = false;
 	}
-	restoreFocus();
+	/*
+	 * An opening menu popover takes the keyboard, which the window sees as losing and
+	 * regaining its focus; restoring the saved focus then would take it out of the menu.
+	 */
+	if (!(GTK.GTK4 && focusInMenu ())) restoreFocus();
 	return 0;
+}
+
+/** GTK4: whether the window's focus is inside a menu popover. */
+boolean focusInMenu () {
+	for (long focus = GTK.gtk_window_get_focus (shellHandle); focus != 0; focus = GTK.gtk_widget_get_parent (focus)) {
+		if (GTK4.GTK_IS_POPOVER_MENU (focus)) return true;
+	}
+	return false;
 }
 
 @Override
@@ -1704,7 +1751,10 @@ long gtk_focus_out_event (long widget, long event) {
 		return super.gtk_focus_out_event (widget, event);
 	}
 	Display display = this.display;
+	// GTK4: the window was deactivated when a popover took the focus, see popoverFocusChanged()
+	if (GTK.GTK4 && !activated) return 0;
 	if (!ignoreFocusOut && !ignoreFocusOutAfterGrab) {
+		activated = false;
 		sendEvent (SWT.Deactivate);
 		setActiveControl (null);
 	}
@@ -1714,6 +1764,96 @@ long gtk_focus_out_event (long widget, long event) {
 		display.activePending = false;
 	}
 	return 0;
+}
+
+/**
+ * GTK4: the capture phase controller of the window's shortcut manager, which runs
+ * the mnemonics of the labels in the window (e.g. the menu bar items).
+ */
+long findMnemonicShortcutController () {
+	long result = 0;
+	long controllers = GTK4.gtk_widget_observe_controllers(shellHandle);
+	int count = OS.g_list_model_get_n_items(controllers);
+	for (int i = 0; i < count && result == 0; i++) {
+		long controller = OS.g_list_model_get_item(controllers, i);
+		long name = GTK4.gtk_event_controller_get_name(controller);
+		if (name != 0 && "gtk-shortcut-manager-capture".equals(Converter.cCharPtrToJavaString(name, false))) {
+			result = controller;
+		}
+		OS.g_object_unref(controller);
+	}
+	OS.g_object_unref(controllers);
+	return result;
+}
+
+@Override
+void gtk4_focus_enter_event (long controller, long event) {
+	if (popover && GTK.gtk_event_controller_get_widget (controller) == shellHandle) {
+		popoverFocusChanged (true);
+		// The listeners may have disposed the popup
+		if (isDisposed ()) return;
+	}
+	super.gtk4_focus_enter_event (controller, event);
+}
+
+@Override
+void gtk4_focus_leave_event (long controller, long event) {
+	boolean popoverFocus = popover && GTK.gtk_event_controller_get_widget (controller) == shellHandle;
+	super.gtk4_focus_leave_event (controller, event);
+	// A FocusOut listener may have disposed the popup
+	if (popoverFocus && !isDisposed ()) popoverFocusChanged (false);
+}
+
+/**
+ * GTK4: a popover-backed shell has no window that becomes active, so the keyboard focus
+ * entering or leaving it activates or deactivates it, like an ON_TOP window on X11.
+ * The window it lives in is deactivated meanwhile and activated again when the focus
+ * returns to it.
+ */
+void popoverFocusChanged (boolean focused) {
+	Display display = this.display;
+	Shell window = rootWindowShell ();
+	if (focused) {
+		if (window.activated) window.gtk_focus_out_event (window.shellHandle, 0);
+		if (isDisposed ()) return;
+		display.activeShell = this;
+		display.activePending = false;
+		sendEvent (SWT.Activate);
+	} else {
+		if ((state & (RELEASED | DISPOSE_SENT)) == 0) {
+			sendEvent (SWT.Deactivate);
+			if (!isDisposed ()) setActiveControl (null);
+		}
+		if (display.activeShell == this) {
+			display.activeShell = null;
+			display.activePending = false;
+		}
+		// The window is activated again from notify::focus-widget once the focus has moved, see notifyProc()
+	}
+}
+
+@Override
+long notifyProc (long object, long arg0, long user_data) {
+	if (user_data != NOTIFY_FOCUS_WIDGET) return super.notifyProc (object, arg0, user_data);
+	// GTK4: the focus came back from a popover, see popoverFocusChanged()
+	if ((state & (DISPOSE_SENT | RELEASED)) == 0 && !activated && GTK.gtk_window_is_active (shellHandle) && focusPopover () == null) {
+		display.activeShell = this;
+		display.activePending = false;
+		activated = true;
+		sendEvent (SWT.Activate);
+	}
+	return 0;
+}
+
+/**
+ * GTK4: returns the popover-backed shell that holds the keyboard focus of this window, or null.
+ */
+Shell focusPopover () {
+	for (long focus = GTK.gtk_window_get_focus (shellHandle); focus != 0; focus = GTK.gtk_widget_get_parent (focus)) {
+		Widget widget = display.getWidget (focus);
+		if (widget instanceof Shell && ((Shell) widget).popover) return (Shell) widget;
+	}
+	return null;
 }
 
 @Override
@@ -1745,6 +1885,22 @@ long gtk_map (long widget) {
 
 @Override
 long gtk_move_focus (long widget, long directionType) {
+	if (GTK.GTK4) {
+		/*
+		 * With the focus inside an open menu, move it within the menu. The focus control's
+		 * handle is the wrong target (it takes the focus out of the menu), and so is GTK's
+		 * own traversal from the window: it passes through the menu's parent widget, and a
+		 * GtkTreeView (Tree, Table) then grabs the focus itself instead of forwarding to
+		 * its child popover.
+		 */
+		for (long focus = GTK.gtk_window_get_focus (shellHandle); focus != 0; focus = GTK.gtk_widget_get_parent (focus)) {
+			if (GTK4.GTK_IS_POPOVER_MENU (focus) && display.getWidget (focus) instanceof Menu menu) {
+				if (!menu.moveFocus (focus, (int)directionType)) return 0;
+				OS.g_signal_stop_emission_by_name (shellHandle, OS.move_focus);
+				return 1;
+			}
+		}
+	}
 	Control control = display.getFocusControl ();
 	if (control != null) {
 		long focusHandle = control.focusHandle ();
@@ -1772,8 +1928,8 @@ long gtk3_motion_notify_event (long widget, long event) {
 				int y = display.resizeBoundsY;
 				int width = display.resizeBoundsWidth;
 				int height = display.resizeBoundsHeight;
-				int newWidth = Math.max(width - dx, Math.max(geometry.getMinWidth(), border + border));
-				int newHeight = Math.max(height - dy, Math.max(geometry.getMinHeight(), border + border));
+				int newWidth = Math.max(width - dx, Math.max(minimumWidth, border + border));
+				int newHeight = Math.max(height - dy, Math.max(minimumHeight, border + border));
 				switch (display.resizeMode) {
 					case SWT.CURSOR_SIZEW:
 						x += width - newWidth;
@@ -1790,24 +1946,24 @@ long gtk3_motion_notify_event (long widget, long event) {
 						height = newHeight;
 						break;
 					case SWT.CURSOR_SIZENE:
-						width = Math.max(width + dx, Math.max(geometry.getMinWidth(), border + border));
+						width = Math.max(width + dx, Math.max(minimumWidth, border + border));
 						y += height - newHeight;
 						height = newHeight;
 						break;
 					case SWT.CURSOR_SIZEE:
-						width = Math.max(width + dx, Math.max(geometry.getMinWidth(), border + border));
+						width = Math.max(width + dx, Math.max(minimumWidth, border + border));
 						break;
 					case SWT.CURSOR_SIZESE:
-						width = Math.max(width + dx, Math.max(geometry.getMinWidth(), border + border));
-						height = Math.max(height + dy, Math.max(geometry.getMinHeight(), border + border));
+						width = Math.max(width + dx, Math.max(minimumWidth, border + border));
+						height = Math.max(height + dy, Math.max(minimumHeight, border + border));
 						break;
 					case SWT.CURSOR_SIZES:
-						height = Math.max(height + dy, Math.max(geometry.getMinHeight(), border + border));
+						height = Math.max(height + dy, Math.max(minimumHeight, border + border));
 						break;
 					case SWT.CURSOR_SIZESW:
 						x += width - newWidth;
 						width = newWidth;
-						height = Math.max(height + dy, Math.max(geometry.getMinHeight(), border + border));
+						height = Math.max(height + dy, Math.max(minimumHeight, border + border));
 						break;
 				}
 				if (x != display.resizeBoundsX || y != display.resizeBoundsY) {
@@ -1914,6 +2070,32 @@ long gtk_size_allocate (long widget, long allocation) {
 		}
 	} else {
 		GTK3.gtk_window_get_size(shellHandle, widthA, heightA);
+		/*
+		 * GTK has just allocated the content box inside the client-side decorations
+		 * (title bar, shadow) and the container border.
+		 */
+		GtkAllocation shellAllocation = new GtkAllocation (), boxAllocation = new GtkAllocation ();
+		GTK.gtk_widget_get_allocation (shellHandle, shellAllocation);
+		GTK.gtk_widget_get_allocation (vboxHandle, boxAllocation);
+		int border = gtk_container_get_border_width_or_margin (shellHandle);
+		int newDecorationWidth = Math.max (0, shellAllocation.width - boxAllocation.width - 2 * border);
+		int newDecorationHeight = Math.max (0, shellAllocation.height - boxAllocation.height - 2 * border);
+		/*
+		 * A full screen window has no decorations. Changing the hint for it would make GTK
+		 * shrink the window itself, and request that size again when leaving full screen.
+		 */
+		long gdkWindow = gtk_widget_get_window (shellHandle);
+		boolean fullScreenState = gdkWindow != 0 && (GDK.gdk_window_get_state (gdkWindow) & GDK.GDK_WINDOW_STATE_FULLSCREEN) != 0;
+		if (!fullScreenState && (newDecorationWidth != decorationWidth || newDecorationHeight != decorationHeight)) {
+			decorationWidth = newDecorationWidth;
+			decorationHeight = newDecorationHeight;
+			if (maximumWidth > 0 || maximumHeight > 0) {
+				/* GTK drops resizes queued during size allocation, set the hint from outside it */
+				display.asyncExec (() -> {
+					if (!isDisposed ()) setMaximumSizeHint ();
+				});
+			}
+		}
 	}
 	width = widthA[0];
 	height = heightA[0];
@@ -2133,9 +2315,12 @@ public void open () {
 	 * give focus to the default button. This avoids overriding the default
 	 * button.
 	 */
+	// GTK4: focusing a popover activates it, and the listeners may dispose it
 	boolean restored = restoreFocus ();
+	if (isDisposed ()) return;
 	if (!restored) {
 		restored = traverseGroup (true);
+		if (isDisposed ()) return;
 	}
 	if (restored) {
 		Control focusControl = display.getFocusControl ();
@@ -2163,8 +2348,8 @@ public boolean print (GC gc) {
 	checkWidget ();
 	if (gc == null) error (SWT.ERROR_NULL_ARGUMENT);
 	if (gc.isDisposed ()) error (SWT.ERROR_INVALID_ARGUMENT);
-	// Needs to be implemented on GTK4/Wayland
-	if (!GTK.GTK4 && OS.isX11()) {
+	if (GTK.GTK4) return super.print(gc);
+	if (OS.isX11()) {
 		Rectangle clipping = gc.getClipping();
 		long shellWindow = gtk_widget_get_window(shellHandle);
 		GdkRectangle rect = new GdkRectangle ();
@@ -2361,8 +2546,10 @@ void resizeBounds (int width, int height, boolean notify) {
 			GDK.gdk_window_resize (enableWindow, width, height);
 		}
 	}
-	int boxWidth = width - 2*border;
-	int boxHeight = height - 2*border;
+	// GTK rejects negative allocations; a shell smaller than its own border must not
+	// leak a negative size into gtk_widget_size_allocate().
+	int boxWidth = Math.max (0, width - 2*border);
+	int boxHeight = Math.max (0, height - 2*border);
 	if ((style & SWT.RESIZE) == 0) {
 		GTK.gtk_widget_set_size_request (vboxHandle, boxWidth, boxHeight);
 	}
@@ -2444,13 +2631,13 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
 		}
 	}
 	if (resize) {
-		width = Math.max (1, Math.max (geometry.getMinWidth(), width - trimWidth ()));
-		if (geometry.getMaxWidth() > 0) {
-			width = Math.min( width, geometry.getMaxWidth());
+		width = Math.max (1, Math.max (minimumWidth, width - trimWidth ()));
+		if (maximumWidth > 0) {
+			width = Math.min( width, maximumWidth);
 		}
-		height = Math.max (1, Math.max (geometry.getMinHeight(), height - trimHeight ()));
-		if (geometry.getMaxHeight() > 0) {
-			height = Math.min(height, geometry.getMaxHeight());
+		height = Math.max (1, Math.max (minimumHeight, height - trimHeight ()));
+		if (maximumHeight > 0) {
+			height = Math.min(height, maximumHeight);
 		}
 		if (popover) {
 			// A GtkPopover sizes to its child; force the requested size on the content box.
@@ -2469,7 +2656,7 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
 				GTK4.gtk_widget_measure(header, GTK.GTK_ORIENTATION_VERTICAL, -1, null, headerNaturalHeight, null, null);
 			}
 			GTK.gtk_window_set_default_size(shellHandle, width, height + headerNaturalHeight[0]);
-		} else if ((style & SWT.RESIZE) != 0 || (geometry.getMinHeight()  != 0 || geometry.getMinWidth()  != 0 || geometry.getMaxHeight()  != 0 || geometry.getMaxWidth()  != 0)) {
+		} else if ((style & SWT.RESIZE) != 0 || (minimumHeight  != 0 || minimumWidth  != 0 || maximumHeight  != 0 || maximumWidth  != 0)) {
 			GTK3.gtk_window_resize (shellHandle, width, height);
 		}
 		boolean changed = width != oldWidth || height != oldHeight;
@@ -2755,28 +2942,39 @@ public void setMinimized (boolean minimized) {
  */
 public void setMinimumSize (int width, int height) {
 	checkWidget ();
-	geometry.setMinWidth(Math.max (width, trimWidth ()) - trimWidth ());
-	geometry.setMinHeight(Math.max (height, trimHeight ()) - trimHeight ());
+	minimumWidth = Math.max (width, trimWidth ()) - trimWidth ();
+	minimumHeight = Math.max (height, trimHeight ()) - trimHeight ();
 
 	if(GTK.GTK4) {
-		geometry.setMinSizeRequested(true);
 		/*
 		 * Account for headerbar if one is there (CSD on wayland and non-CST on x11/xwayland).
 		 */
-		long header = GTK4.gtk_window_get_titlebar(shellHandle);
+		long header = popover ? 0 : GTK4.gtk_window_get_titlebar(shellHandle);
 		int[] headerNaturalHeight = new int[1];
 		if (header != 0) {
 			GTK4.gtk_widget_measure(header, GTK.GTK_ORIENTATION_VERTICAL, -1, null, headerNaturalHeight, null, null);
 		}
-		GTK4.gtk_widget_set_size_request(shellHandle, geometry.getMinWidth(), geometry.getMinHeight() + headerNaturalHeight[0]);
+		GTK4.gtk_widget_set_size_request(shellHandle, minimumWidth, minimumHeight + headerNaturalHeight[0]);
 		return;
 	}
 
-	int hint = GDK.GDK_HINT_MIN_SIZE;
-	if (geometry.getMaxHeight() > 0 || geometry.getMaxWidth() > 0) {
-		hint = hint | GDK.GDK_HINT_MAX_SIZE;
+	/*
+	 * Set the minimum as a size request on the content box instead of a geometry
+	 * hint. GtkWindow adds its client-side decorations (title bar, shadow) to the
+	 * request and recomputes the minimum hint on every resize. A minimum passed
+	 * in the geometry hint is used as is, without the decorations on Wayland.
+	 */
+	int border = gtk_container_get_border_width_or_margin (shellHandle);
+	int boxWidth = minimumWidth > 0 ? Math.max (0, minimumWidth - 2 * border) : -1;
+	int boxHeight = minimumHeight > 0 ? Math.max (0, minimumHeight - 2 * border) : -1;
+	if ((style & SWT.RESIZE) == 0) {
+		/* The box size request also holds the size of a non-resizable shell, see resizeBounds() */
+		int [] requestWidth = new int [1], requestHeight = new int [1];
+		GTK.gtk_widget_get_size_request (vboxHandle, requestWidth, requestHeight);
+		boxWidth = Math.max (boxWidth, requestWidth [0]);
+		boxHeight = Math.max (boxHeight, requestHeight [0]);
 	}
-	GTK3.gtk_window_set_geometry_hints (shellHandle, 0, (GdkGeometry) geometry, hint);
+	GTK.gtk_widget_set_size_request (vboxHandle, boxWidth, boxHeight);
 }
 
 /**
@@ -2829,13 +3027,27 @@ public void setMaximumSize (int width, int height) {
 		// A possibility might be size_allocate
 		return;
 	}
-	geometry.setMaxWidth(Math.max (width, trimWidth ()) - trimWidth ());
-	geometry.setMaxHeight(Math.max (height, trimHeight ()) - trimHeight ());
-	int hint = GDK.GDK_HINT_MAX_SIZE;
-	if (geometry.getMinWidth() > 0 || geometry.getMinHeight() > 0) {
-		hint = hint | GDK.GDK_HINT_MIN_SIZE;
-	}
-	GTK3.gtk_window_set_geometry_hints (shellHandle, 0, (GdkGeometry) geometry, hint);
+	maximumWidth = Math.max (width, trimWidth ()) - trimWidth ();
+	maximumHeight = Math.max (height, trimHeight ()) - trimHeight ();
+	setMaximumSizeHint ();
+}
+
+/*
+ * GTK3 applies the maximum size hint to the whole window, including the
+ * client-side decorations (title bar, shadow), so they are added to it.
+ * gtk_size_allocate() measures the decoration size, which changes e.g. when
+ * the window is maximized, and calls this again when it changes.
+ * Until the first allocation the decoration size is unknown and no hint is
+ * sent: a hint without it would shrink the window, and GTK does not grow it
+ * back later.
+ */
+private void setMaximumSizeHint () {
+	if (decorationWidth < 0) return;
+	GdkGeometry hints = new GdkGeometry ();
+	hints.max_width = maximumWidth > 0 ? (int) Math.min (Integer.MAX_VALUE, (long) maximumWidth + decorationWidth) : 0;
+	hints.max_height = maximumHeight > 0 ? (int) Math.min (Integer.MAX_VALUE, (long) maximumHeight + decorationHeight) : 0;
+	/* The minimum comes from the content box size request, see setMinimumSize() */
+	GTK3.gtk_window_set_geometry_hints (shellHandle, 0, hints, GDK.GDK_HINT_MAX_SIZE);
 }
 
 /**
@@ -2939,8 +3151,65 @@ public void setRegion (Region region) {
 	} else {
 		originalRegion = null;
 	}
-	super.setRegion (region);
+	if (GTK.GTK4) {
+		setRegionGTK4 (region);
+	} else {
+		super.setRegion (region);
+	}
 	if (regionToDispose != null) regionToDispose.dispose();
+}
+
+/*
+ * GTK4 has no shaped surfaces. Draw the shell through a mask of the region
+ * instead, see snapshotPushMask(), and drop the background, border, rounding
+ * and shadow that GTK draws for the frame and the shell outside of the mask.
+ */
+void setRegionGTK4 (Region region) {
+	this.region = region;
+	if (GTK.GTK_VERSION < OS.VERSION (4, 10, 0)) return;
+	cairoDisposeRegion ();
+	cairoCopyRegion (region);
+	if (shapedProvider == 0) {
+		/* Higher priority than the provider of setBackground() */
+		shapedProvider = GTK.gtk_css_provider_new ();
+		for (long widget : new long [] {GTK.gtk_widget_get_parent (vboxHandle), handle}) {
+			GTK.gtk_style_context_add_provider (GTK.gtk_widget_get_style_context (widget), shapedProvider, GTK.GTK_STYLE_PROVIDER_PRIORITY_USER);
+		}
+		OS.g_object_unref (shapedProvider);
+	}
+	String css = regionHandle != 0 ? "* {background: none; border: none; border-radius: 0; box-shadow: none;}" : "";
+	GTK4.gtk_css_provider_load_from_data (shapedProvider, Converter.wcsToMbcs (css, true), -1);
+	GTK.gtk_widget_queue_draw (handle);
+}
+
+@Override
+boolean snapshotPushMask (long handle, long snapshot) {
+	if (handle != this.handle || regionHandle == 0) return false;
+	int [] nRects = new int [1];
+	long [] rects = new long [1];
+	gdk_region_get_rectangles (regionHandle, rects, nRects);
+	GdkRectangle rectangle = new GdkRectangle ();
+	GdkRGBA opaque = new GdkRGBA ();
+	opaque.alpha = 1;
+	long rect = Graphene.graphene_rect_alloc ();
+	GTK4.gtk_snapshot_push_mask (snapshot, GTK4.GSK_MASK_MODE_ALPHA);
+	for (int i = 0; i < nRects [0]; i++) {
+		OS.memmove (rectangle, rects [0] + (i * GdkRectangle.sizeof), GdkRectangle.sizeof);
+		Graphene.graphene_rect_init (rect, rectangle.x, rectangle.y, rectangle.width, rectangle.height);
+		GTK4.gtk_snapshot_append_color (snapshot, opaque, rect);
+	}
+	if (rects [0] != 0) OS.g_free (rects [0]);
+	/* Ends the mask, the content up to the next pop is drawn through it */
+	GTK4.gtk_snapshot_pop (snapshot);
+	/* Paint the background of setBackground() dropped by shapedProvider */
+	if ((state & BACKGROUND) != 0) {
+		GtkAllocation allocation = new GtkAllocation ();
+		GTK.gtk_widget_get_allocation (handle, allocation);
+		Graphene.graphene_rect_init (rect, 0, 0, allocation.width, allocation.height);
+		GTK4.gtk_snapshot_append_color (snapshot, getBackgroundGdkRGBA (), rect);
+	}
+	Graphene.graphene_rect_free (rect);
+	return true;
 }
 
 //copied from Region:
@@ -3055,8 +3324,6 @@ void setVisiblePopover (boolean visible) {
 		GTK.gtk_popover_popup (shellHandle);
 		mapped = true;
 		opened = true;
-		display.activeShell = this;
-		display.activePending = true;
 		if (!resized) {
 			resized = true;
 			sendEvent (SWT.Resize);
@@ -3135,6 +3402,13 @@ public void setVisible (boolean visible) {
 		* unminimized or shown on the desktop.
 		*/
 		mapped = false;
+		/*
+		 * On Wayland, GDK sends the input region only to the surface it was set for. Showing
+		 * the shell again creates a new surface, so set the region again, see setRegion().
+		 */
+		if (!GTK.GTK4 && OS.isWayland() && regionHandle != 0) {
+			GTK3.gtk_widget_input_shape_combine_region(shellHandle, regionHandle);
+		}
 		/*
 		 * Bug/Feature in GTK: calling gtk_widget_show for the first time before
 		 * gtk_widget_resize assumes the initial default size for any subsequent calls
@@ -3263,11 +3537,8 @@ void showWidget () {
 			display.activePending = true;
 		}
 
-		if (GTK.GTK4) {
-			for (long child = GTK4.gtk_widget_get_first_child(shellHandle); child != 0; child = GTK4.gtk_widget_get_next_sibling(child)) {
-				GTK.gtk_widget_unparent(child);
-			}
-		} else {
+		/* GTK4 drops the previous child in gtk_window_set_child() below. */
+		if (!GTK.GTK4) {
 			long list = GTK3.gtk_container_get_children (shellHandle);
 			long listIterator = list;
 			while (listIterator != 0) {
@@ -3345,18 +3616,17 @@ int trimHeight () {
 	// Shells with both ON_TOP and RESIZE set only use border, not trim.
 	// See bug 319612.
 	if (isCustomResize()) return 0;
+	/* A popover-backed shell is not a GtkWindow and carries no decoration. */
+	if (popover) return 0;
 	if (GTK.GTK4 && OS.isWayland()) {
 		/*
 		 * On GTK4 Wayland, window decorations are implemented as GTK CSD widgets. The
 		 * title bar (GtkHeaderBar) is part of the GtkWindow and its height must be
-		 * queried dynamically. Use gtk_widget_get_height() if already allocated,
-		 * otherwise gtk_widget_measure() which works even before the window is
-		 * realized/shown.
+		 * queried dynamically. Always measure it: unlike gtk_widget_get_height() this
+		 * includes the margins and matches the height added to the default size.
 		 */
 		long titlebar = GTK4.gtk_window_get_titlebar(shellHandle);
 		if (titlebar != 0) {
-			int height = GTK4.gtk_widget_get_height(titlebar);
-			if (height > 0) return height;
 			int[] naturalHeight = new int[1];
 			GTK4.gtk_widget_measure(titlebar, GTK.GTK_ORIENTATION_VERTICAL, -1, null, naturalHeight, null, null);
 			return naturalHeight[0];
@@ -3403,6 +3673,8 @@ int trimWidth () {
 
 void updateModal () {
 	if (!GTK.GTK4 && OS.isX11() && GTK.GTK_IS_PLUG (shellHandle)) return;
+	/* A popover is not a GtkWindow and cannot join a window group. */
+	if (popover) return;
 	long group = 0;
 	boolean isModalShell = false;
 	if (display.getModalDialog () == null) {
@@ -3633,9 +3905,17 @@ void releaseHandle () {
 		 * its parent is released with destroy=false, which calls releaseHandle() but not
 		 * destroyWidget(); unparenting here covers both paths and avoids leaving the popover
 		 * attached to a finalizing parent window.
+		 *
+		 * GTK sends the focus leave events walking up the widget tree from the old focus
+		 * widget, so a popover disposed by a FocusOut listener is hidden and unparented
+		 * only once that focus change is done, see Display.focusProc().
 		 */
-		GTK.gtk_popover_popdown (shellHandle);
-		GTK.gtk_widget_unparent (shellHandle);
+		if (display.focusProcDepth > 0) {
+			display.disposedPopovers.add (OS.g_object_ref (shellHandle));
+		} else {
+			GTK.gtk_popover_popdown (shellHandle);
+			GTK.gtk_widget_unparent (shellHandle);
+		}
 	}
 	super.releaseHandle ();
 	shellHandle = 0;

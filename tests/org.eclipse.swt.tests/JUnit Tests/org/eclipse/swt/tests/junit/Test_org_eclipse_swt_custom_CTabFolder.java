@@ -17,6 +17,7 @@ package org.eclipse.swt.tests.junit;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -34,11 +35,14 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.CTabFolder2Listener;
 import org.eclipse.swt.custom.CTabFolderEvent;
+import org.eclipse.swt.custom.CTabFolderRenderer;
 import org.eclipse.swt.custom.CTabItem;
 import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.graphics.Color;
@@ -46,7 +50,9 @@ import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.FontData;
 import org.eclipse.swt.graphics.GC;
 import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.graphics.ImageData;
 import org.eclipse.swt.graphics.Point;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.internal.DPIUtil;
 import org.eclipse.swt.layout.FillLayout;
@@ -380,10 +386,16 @@ public void test_childControlOverlap() {
 		}
 		processEvents();
 		checkElementOverlap(ctabFolder);
+
+		// a wrapping top right control moves to its own row instead of needing room in the tab row
+		int topRightWidth = control != null && (style & SWT.WRAP) == 0 ? control.computeSize(SWT.DEFAULT, SWT.DEFAULT).x : 0;
+		checkNoOverlapAtAnyShellWidth(topRightWidth, ", top right style " + style);
 	};
 
 	makeCleanEnvironment(SWT.CLOSE);
 	shell.setLayout(new FillLayout());
+	// showChevron() shrinks to 3/4 of the tab widths, so the tabs must first fit uncompressed
+	shell.setSize(640, 480);
 	SwtTestUtil.openShell(shell);
 
 	Label topRightControl = new Label(ctabFolder, SWT.BORDER);
@@ -528,6 +540,48 @@ public void test_topRightWrapOverflow() {
 }
 
 /**
+ * A top right tool bar squeezed by a transient narrow layout must return to its place
+ * in the tab row once there is space again. Test for issue 3608.
+ */
+@Test
+public void test_topRightToolBarKeepsPlaceAfterTransientNarrowLayout() throws InterruptedException {
+	makeCleanEnvironment(SWT.BORDER);
+	shell.setSize(400, 300);
+
+	CTabItem item = new CTabItem(ctabFolder, SWT.CLOSE);
+	item.setText("Tab");
+	ctabFolder.setSelection(0);
+
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	topRight.setLayout(new FillLayout());
+	ToolBar toolbar = new ToolBar(topRight, SWT.FLAT | SWT.RIGHT | SWT.WRAP);
+	Image image = new Image(shell.getDisplay(), 16, 16);
+	try {
+		for (int i = 0; i < 3; i++) {
+			new ToolItem(toolbar, SWT.PUSH).setImage(image);
+		}
+		ctabFolder.setTopRight(topRight, SWT.RIGHT | SWT.WRAP);
+
+		SwtTestUtil.openShell(shell);
+		processEvents();
+		Rectangle initialBounds = topRight.getBounds();
+		Point initialSize = toolbar.computeSize(SWT.DEFAULT, SWT.DEFAULT);
+
+		// GTK allocates the squeezed tool bar asynchronously
+		ctabFolder.setSize(60, 300);
+		SwtTestUtil.processEvents(500, null);
+		assertEquals(initialSize, toolbar.computeSize(SWT.DEFAULT, SWT.DEFAULT),
+				"a squeezed tool bar must keep its preferred size");
+
+		shell.layout(true);
+		SwtTestUtil.processEvents(500, null);
+		assertEquals(initialBounds, topRight.getBounds(), "topRight should return to its place in the tab row");
+	} finally {
+		image.dispose();
+	}
+}
+
+/**
  * A tab control is rescaled after the folder itself, so the folder must recompute
  * its tab height once a tab control reports a zoom change. Test for issue 3456.
  */
@@ -643,6 +697,83 @@ private static boolean reflection_shouldHighlight(CTabFolder partStackTabs) {
 	return shouldHighlightConsoleViewTab;
 }
 
+@Test
+public void test_childControlOverlapAtAnyWidth() {
+	// the folders get explicit bounds
+	shell.setLayout(null);
+	SwtTestUtil.openShell(shell);
+	FontData[] fontData = shell.getFont().getFontData();
+	// the width of the chevron depends on the font
+	for (int fontHeight = 9; fontHeight <= 24; fontHeight++) {
+		fontData[0].setHeight(fontHeight);
+		Font font = new Font(shell.getDisplay(), fontData);
+		try {
+			for (int width = 300; width >= 130; width -= 3) {
+				checkNoOverlapOnFirstLayout(SWT.CLOSE, font, width);
+				checkNoOverlapOnFirstLayout(SWT.CLOSE | SWT.SINGLE, font, width);
+			}
+		} finally {
+			font.dispose();
+		}
+	}
+}
+
+/** Uses a new folder so that the chevron is shown for the first time at the given width. */
+private void checkNoOverlapOnFirstLayout(int style, Font font, int width) {
+	CTabFolder folder = new CTabFolder(shell, style);
+	try {
+		folder.setFont(font);
+		for (int i = 1; i <= 5; i++) {
+			new CTabItem(folder, SWT.NONE).setText("Item" + i);
+		}
+		// the selected tab is sized against the chevron
+		folder.setSelection(0);
+		folder.setMinimizeVisible(true);
+		folder.setMaximizeVisible(true);
+		folder.setBounds(0, 0, width, 100);
+		if (!trailingControlsFit(folder, 0)) {
+			return;
+		}
+		checkElementOverlap(folder, () -> ", style " + style + ", font height " + font.getFontData()[0].getHeight());
+	} finally {
+		folder.dispose();
+	}
+}
+
+/** Resizes the shell through a range of widths and checks for overlap at each width the trailing controls fit into. */
+private void checkNoOverlapAtAnyShellWidth(int topRightWidth, String context) {
+	Point size = shell.getSize();
+	int checkedWidths = 0;
+	for (int width = 200; width < 500; width++) {
+		shell.setSize(width, size.y);
+		processEvents();
+		// the selected tab shows even if it does not fit, and the chevron follows it
+		CTabItem shownItem = ctabFolder.getSelection() != null ? ctabFolder.getSelection()
+				: ctabFolder.getItemCount() > 0 ? ctabFolder.getItem(0) : null;
+		int shownItemWidth = shownItem != null ? shownItem.getBounds().width : 0;
+		if (trailingControlsFit(ctabFolder, topRightWidth + shownItemWidth)) {
+			int shellWidth = width;
+			checkElementOverlap(ctabFolder, () -> context + ", shell width " + shellWidth);
+			checkedWidths++;
+		}
+	}
+	assertTrue(checkedWidths > 0, "no shell width left room for the trailing controls" + context);
+	shell.setSize(size);
+	processEvents();
+	checkElementOverlap(ctabFolder);
+}
+
+/** Whether the folder is wide enough for its tool bars and other content of the given width, plus the spacing around them. */
+private static boolean trailingControlsFit(CTabFolder folder, int otherWidth) {
+	int width = otherWidth + 10;
+	for (Control child : folder.getChildren()) {
+		if (child instanceof ToolBar toolBar && toolBar.isVisible()) {
+			width += toolBar.computeSize(SWT.DEFAULT, SWT.DEFAULT).x;
+		}
+	}
+	return folder.getSize().x >= width;
+}
+
 /**
  * Resize shell so that the ctabFolder must show the chevron.
  * <p>
@@ -691,36 +822,40 @@ private ToolItem getChevron(CTabFolder tabFolder) {
 }
 
 private void checkElementOverlap(CTabFolder tabFolder) {
+	checkElementOverlap(tabFolder, () -> "");
+}
+
+private void checkElementOverlap(CTabFolder tabFolder, Supplier<String> context) {
 	Rectangle folderBounds = tabFolder.getBounds();
 	ArrayList<Widget> subControls = new ArrayList<>();
 	subControls.addAll(Arrays.asList(reflection_getChildControls(tabFolder)));
 	subControls.addAll(Arrays.asList(tabFolder.getItems()));
 	for (int i = 0; i < subControls.size(); i++) {
-		Rectangle boundsA = null;
-		if (subControls.get(i) instanceof Control c) {
-			if (!c.isVisible())
-				continue;
-			boundsA = c.getBounds();
-		} else if (subControls.get(i) instanceof CTabItem cTab) {
-			if (!cTab.isShowing())
-				continue;
-			boundsA = cTab.getBounds();
-		}
+		Widget a = subControls.get(i);
+		Rectangle boundsA = getVisibleBounds(a);
+		if (boundsA == null)
+			continue;
 		for (int j = i + 1; j < subControls.size(); j++) {
-			Rectangle boundsB = null;
-			if (subControls.get(j) instanceof Control c) {
-				if (!c.isVisible())
-					continue;
-				boundsB = c.getBounds();
-			} else if (subControls.get(j) instanceof CTabItem cTab) {
-				if (!cTab.isShowing())
-					continue;
-				boundsB = cTab.getBounds();
-			}
-			assertFalse(boundsA.intersects(boundsB));
+			Widget b = subControls.get(j);
+			Rectangle boundsB = getVisibleBounds(b);
+			if (boundsB == null)
+				continue;
+			assertFalse(boundsA.intersects(boundsB),
+					() -> a + " " + boundsA + " overlaps " + b + " " + boundsB + ", folder " + folderBounds + context.get());
 		}
-		assertEquals(folderBounds.intersection(boundsA), boundsA);
+		assertEquals(folderBounds.intersection(boundsA), boundsA,
+				() -> a + " " + boundsA + " exceeds folder " + folderBounds + context.get());
 	}
+}
+
+private static Rectangle getVisibleBounds(Widget widget) {
+	if (widget instanceof Control c) {
+		return c.isVisible() ? c.getBounds() : null;
+	}
+	if (widget instanceof CTabItem item) {
+		return item.isShowing() ? item.getBounds() : null;
+	}
+	return null;
 }
 
 private static Control[] reflection_getChildControls(CTabFolder tabFolder) {
@@ -1209,6 +1344,26 @@ public void test_moveItem_sameIndexIsNoOp() {
 }
 
 @Test
+public void test_setBackgroundColorClearsGradient() {
+	createTabFolder(null);
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	topRight.setLayout(new FixedSizeLayout(16, 8));
+	ctabFolder.setTopRight(topRight, SWT.RIGHT);
+	shell.setSize(400, 300);
+	shell.layout(true, true);
+	Color red = shell.getDisplay().getSystemColor(SWT.COLOR_RED);
+	Color blue = shell.getDisplay().getSystemColor(SWT.COLOR_BLUE);
+
+	ctabFolder.setBackground(new Color[] { red, blue }, new int[] { 100 }, true);
+	assertNotNull(topRight.getBackgroundImage(), "gradient must be handed to the top right control");
+
+	ctabFolder.setBackground(blue);
+	assertNull(topRight.getBackgroundImage(), "solid background must replace the gradient");
+	assertEquals(blue, topRight.getBackground());
+	assertEquals(blue, ctabFolder.getBackground());
+}
+
+@Test
 public void test_moveItem_errorCases() {
 	createTabFolder(null, 3);
 
@@ -1220,6 +1375,515 @@ public void test_moveItem_errorCases() {
 			"negative to index must be rejected");
 	assertThrows(IllegalArgumentException.class, () -> ctabFolder.moveItem(0, 3),
 			"out-of-range to index must be rejected");
+}
+
+/* Paints tab row and body in two colors, neither of them the folder background. */
+private static final RGB TAB_ROW_COLOR = new RGB(255, 0, 0);
+private static final RGB BODY_COLOR = new RGB(0, 255, 0);
+private static final RGB FOLDER_BACKGROUND = new RGB(0, 0, 255);
+
+/** Like the IDE's CTabRendering: PART_BACKGROUND gets the header bounds and paints the body below them. */
+private static final class TwoToneRenderer extends CTabFolderRenderer {
+	RGB bodyColor = BODY_COLOR;
+
+	TwoToneRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected void draw(int part, int state, Rectangle bounds, GC gc) {
+		if (part == PART_BACKGROUND) {
+			gc.setBackground(new Color(TAB_ROW_COLOR));
+			gc.fillRectangle(bounds);
+			int bodyY = bounds.y + bounds.height - 1;
+			gc.setBackground(new Color(bodyColor));
+			gc.fillRectangle(bounds.x, bodyY, bounds.width, parent.getSize().y - bodyY);
+			return;
+		}
+		super.draw(part, state, bounds, gc);
+		if (part == PART_HEADER) {
+			draw(PART_BACKGROUND, SWT.NONE, new Rectangle(0, 0, parent.getSize().x, parent.getTabHeight() + 1), gc);
+		}
+	}
+}
+
+/** Paints the left half of the folder in the tab row color and the right half in the body color. */
+private static final class LeftRightRenderer extends CTabFolderRenderer {
+	LeftRightRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected void draw(int part, int state, Rectangle bounds, GC gc) {
+		super.draw(part, state, bounds, gc);
+		if (part == PART_HEADER) {
+			Point size = parent.getSize();
+			gc.setBackground(new Color(TAB_ROW_COLOR));
+			gc.fillRectangle(0, 0, size.x / 2, size.y);
+			gc.setBackground(new Color(BODY_COLOR));
+			gc.fillRectangle(size.x / 2, 0, size.x - size.x / 2, size.y);
+		}
+	}
+}
+
+/** Paints the upper half of the folder in the tab row color and the lower half in the body color. */
+private static final class TopBottomRenderer extends CTabFolderRenderer {
+	TopBottomRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected void draw(int part, int state, Rectangle bounds, GC gc) {
+		super.draw(part, state, bounds, gc);
+		if (part == PART_HEADER) {
+			Point size = parent.getSize();
+			gc.setBackground(new Color(TAB_ROW_COLOR));
+			gc.fillRectangle(0, 0, size.x, size.y / 2);
+			gc.setBackground(new Color(BODY_COLOR));
+			gc.fillRectangle(0, size.y / 2, size.x, size.y - size.y / 2);
+		}
+	}
+}
+
+/** A custom renderer that leaves PART_BACKGROUND to the built-in implementation. */
+private static final class PlainSubclassRenderer extends CTabFolderRenderer {
+	PlainSubclassRenderer(CTabFolder parent) {
+		super(parent);
+	}
+}
+
+/** A custom renderer that leaves PART_BACKGROUND unpainted. */
+private static final class BackgroundSkippingRenderer extends CTabFolderRenderer {
+	BackgroundSkippingRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected void draw(int part, int state, Rectangle bounds, GC gc) {
+		if (part != PART_BACKGROUND) super.draw(part, state, bounds, gc);
+	}
+}
+
+/** A custom renderer that paints its body color in PART_BODY only. */
+private static final class BodyPaintingRenderer extends CTabFolderRenderer {
+	BodyPaintingRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected void draw(int part, int state, Rectangle bounds, GC gc) {
+		super.draw(part, state, bounds, gc);
+		if (part == PART_BODY) {
+			gc.setBackground(new Color(BODY_COLOR));
+			gc.fillRectangle(bounds);
+		}
+	}
+}
+
+/** The color a control shows: its background image if it has one, else its background. */
+private static RGB effectiveBackground(Control control) {
+	Image image = control.getBackgroundImage();
+	if (image != null) {
+		ImageData data = image.getImageData();
+		return data.palette.getRGB(data.getPixel(0, 0));
+	}
+	return control.getBackground().getRGB();
+}
+
+private Composite createFolderWithTopRightToolBar(int shellWidth, boolean withGradient) {
+	return createFolderWithTopRightToolBar(shellWidth, withGradient, TwoToneRenderer::new);
+}
+
+private Composite createFolderWithTopRightToolBar(int shellWidth, boolean withGradient,
+		Function<CTabFolder, CTabFolderRenderer> renderer) {
+	makeCleanEnvironment();
+	shell.setLayout(new FillLayout());
+	ctabFolder.setRenderer(renderer.apply(ctabFolder));
+	ctabFolder.setBackground(new Color(FOLDER_BACKGROUND));
+	if (withGradient) {
+		ctabFolder.setBackground(new Color[] { new Color(TAB_ROW_COLOR), new Color(BODY_COLOR) },
+				new int[] { 100 }, true);
+	}
+	for (int i = 0; i < 3; i++) {
+		CTabItem item = new CTabItem(ctabFolder, SWT.NONE);
+		item.setText("Tab " + i);
+		item.setControl(new Composite(ctabFolder, SWT.NONE));
+	}
+	ctabFolder.setSelection(0);
+
+	// the IDE wraps the tool bar in a Composite, which is what carries the background
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	topRight.setLayout(new FillLayout());
+	ToolBar toolBar = new ToolBar(topRight, SWT.FLAT);
+	for (int i = 0; i < 6; i++) {
+		new ToolItem(toolBar, SWT.PUSH).setText("Item " + i);
+	}
+	ctabFolder.setTopRight(topRight, SWT.RIGHT | SWT.WRAP);
+
+	shell.setSize(shellWidth, 300);
+	shell.open();
+	SwtTestUtil.processEvents();
+	ctabFolder.layout(true, true);
+	SwtTestUtil.processEvents();
+	return topRight;
+}
+
+@Test
+public void test_topRightControl_wrappedBelowTabRow_matchesBody() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, false);
+	assertTrue(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar did not wrap below the tab row, bounds " + toolBar.getBounds());
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a wrapped control sits on the body and has to match what the renderer paints there");
+	assertNull(toolBar.getBackgroundImage(), "a custom renderer's background is applied as a color");
+}
+
+@Test
+public void test_topRightControl_wrappedBelowTabRow_matchesPartBody() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, false, BodyPaintingRenderer::new);
+	assertTrue(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar did not wrap below the tab row, bounds " + toolBar.getBounds());
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a control below the tab row has to match what the renderer paints as body");
+}
+
+@Test
+public void test_topRightControl_customRendererWithGradient_keepsGradientImage() {
+	Composite toolBar = createFolderWithTopRightToolBar(900, true, PlainSubclassRenderer::new);
+	assertFalse(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar unexpectedly wrapped, bounds " + toolBar.getBounds());
+	assertNotNull(toolBar.getBackgroundImage(), "a control in the tab row keeps the gradient");
+}
+
+@Test
+public void test_topRightControl_wrappedWithGradient_plainSubclass_matchesBody() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, true, PlainSubclassRenderer::new);
+	assertTrue(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar did not wrap below the tab row, bounds " + toolBar.getBounds());
+	assertEquals(ctabFolder.getBackground().getRGB(), effectiveBackground(toolBar),
+			"a renderer that paints like the built-in one has to give the built-in result");
+}
+
+@Test
+public void test_topRightControl_sampledAtItsHorizontalPosition() {
+	Composite toolBar = createFolderWithTopRightToolBar(900, false, LeftRightRenderer::new);
+	Rectangle bounds = toolBar.getBounds();
+	assertTrue(bounds.x + bounds.width / 2 > ctabFolder.getSize().x / 2,
+			"tool bar is not in the right half, bounds " + bounds);
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a control has to match what the renderer paints where the control is");
+}
+
+@Test
+public void test_topRightControl_rightToLeft_sampledAtItsLogicalPosition() throws InterruptedException {
+	Composite toolBar = createFolderWithTopRightToolBar(900, false, LeftRightRenderer::new);
+	ctabFolder.setOrientation(SWT.RIGHT_TO_LEFT);
+	// sample again in RTL, starting from a color the renderer does not paint
+	toolBar.setBackground(new Color(FOLDER_BACKGROUND));
+	ctabFolder.layout(true, true);
+	ctabFolder.redraw();
+	SwtTestUtil.processEvents(2000, () -> !FOLDER_BACKGROUND.equals(effectiveBackground(toolBar)));
+	// bounds and renderer drawing share the logical space, the paint GC mirrors both
+	Rectangle bounds = toolBar.getBounds();
+	assertTrue(bounds.x + bounds.width / 2 > ctabFolder.getSize().x / 2,
+			"tool bar is not in the logical right half, bounds " + bounds);
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a control has to match what the renderer paints where the control is");
+}
+
+@Test
+public void test_topRightControl_inTabRow_matchesTabRow() {
+	Composite toolBar = createFolderWithTopRightToolBar(900, false);
+	assertFalse(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar unexpectedly wrapped, bounds " + toolBar.getBounds());
+	assertEquals(TAB_ROW_COLOR, effectiveBackground(toolBar),
+			"a control in the tab row has to match what the renderer paints there");
+	assertNull(toolBar.getBackgroundImage(), "a custom renderer's background is applied as a color");
+}
+
+@Test
+public void test_topRightControl_rendererKeepingDefaultBackground_staysOnTheFolderBackground() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, false, PlainSubclassRenderer::new);
+	assertEquals(FOLDER_BACKGROUND, effectiveBackground(toolBar),
+			"a renderer that paints like the built-in one has to leave the folder background");
+}
+
+@Test
+public void test_topRightControl_bottomTabs_sampledAtItsPosition() {
+	Composite toolBar = createFolderWithTopRightToolBar(900, false, LeftRightRenderer::new);
+	ctabFolder.setTabPosition(SWT.BOTTOM);
+	ctabFolder.layout(true, true);
+	SwtTestUtil.processEvents();
+	Rectangle bounds = toolBar.getBounds();
+	assertTrue(bounds.y > ctabFolder.getSize().y / 2, "tool bar is not at the bottom, bounds " + bounds);
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a control has to match what the renderer paints where the control is");
+}
+
+@Test
+public void test_topRightControl_wrappedWithBottomTabs_sampledAtItsPosition() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, false, TopBottomRenderer::new);
+	ctabFolder.setTabPosition(SWT.BOTTOM);
+	ctabFolder.layout(true, true);
+	SwtTestUtil.processEvents();
+	Rectangle bounds = toolBar.getBounds();
+	assertTrue(bounds.y > ctabFolder.getSize().y / 2, "tool bar is not at the bottom, bounds " + bounds);
+	assertTrue(bounds.y + bounds.height <= ctabFolder.getSize().y - ctabFolder.getTabHeight(),
+			"tool bar did not wrap above the tab row, bounds " + bounds);
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a control has to match what the renderer paints where the control is");
+}
+
+@Test
+public void test_topRightControl_rendererColorChange_updatesOnRedraw() throws InterruptedException {
+	TwoToneRenderer[] renderer = new TwoToneRenderer[1];
+	Composite toolBar = createFolderWithTopRightToolBar(240, false, folder -> renderer[0] = new TwoToneRenderer(folder));
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar));
+	RGB changed = new RGB(255, 255, 0);
+	// like CTabRendering's color setters, which only redraw
+	renderer[0].bodyColor = changed;
+	ctabFolder.redraw();
+	SwtTestUtil.processEvents(2000, () -> changed.equals(effectiveBackground(toolBar)));
+	assertEquals(changed, effectiveBackground(toolBar),
+			"a renderer that changes its colors and redraws has to update the control background");
+}
+
+@Test
+public void test_topRightControl_rendererSetAfterLayout_updatesBackground() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, false, PlainSubclassRenderer::new);
+	ctabFolder.setRenderer(new TwoToneRenderer(ctabFolder));
+	// no event loop, so the redraw-driven refresh cannot stand in for setRenderer
+	assertEquals(BODY_COLOR, effectiveBackground(toolBar),
+			"a renderer set on a laid out folder has to be asked for the background right away");
+}
+
+@Test
+public void test_topRightControl_defaultRendererWithGradient_keepsFlatBackground() {
+	Composite toolBar = createFolderWithTopRightToolBar(240, true, folder -> null);
+	assertTrue(toolBar.getBounds().y > ctabFolder.getTabHeight(),
+			"tool bar did not wrap below the tab row, bounds " + toolBar.getBounds());
+	assertNull(toolBar.getBackgroundImage(),
+			"the built-in renderer paints the body flat, a wrapped control needs no image");
+	assertEquals(ctabFolder.getBackground().getRGB(), toolBar.getBackground().getRGB(),
+			"the built-in renderer keeps the folder background");
+}
+
+@Test
+public void test_topRightControl_gradientImage_untouchedPixelsShowFolderBackground() {
+	Composite toolBar = createFolderWithTopRightToolBar(900, true, BackgroundSkippingRenderer::new);
+	assertNotNull(toolBar.getBackgroundImage(), "a control in the tab row keeps the gradient image");
+	assertEquals(ctabFolder.getBackground().getRGB(), effectiveBackground(toolBar),
+			"pixels the renderer leaves untouched have to show the folder background");
+}
+
+@Test
+public void test_topRightControl_gradientWithBottomTabs_beforeLayout_doesNotFail() {
+	makeCleanEnvironment();
+	ctabFolder.setTabPosition(SWT.BOTTOM);
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	ctabFolder.setTopRight(topRight, SWT.RIGHT);
+	// zero folder and control size give the background image no height
+	ctabFolder.setBackground(new Color[] { new Color(TAB_ROW_COLOR), new Color(BODY_COLOR) }, new int[] { 100 });
+	assertNull(topRight.getBackgroundImage());
+}
+
+@Test
+public void test_setTabHeight_notifiesClientAreaChange() {
+	createTabFolder(null, 1);
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 0));
+	layOutShell(400, 300);
+	Point sizeBefore = ctabFolder.getSize();
+	Rectangle clientAreaBefore = ctabFolder.getClientArea();
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	ctabFolder.setTabHeight(ctabFolder.getTabHeight() + 20);
+	processEvents();
+
+	assertEquals(sizeBefore, ctabFolder.getSize(), "the folder itself must not have been resized");
+	Rectangle clientAreaAfter = ctabFolder.getClientArea();
+	assertEquals(clientAreaBefore.y + 20, clientAreaAfter.y);
+	assertEquals(clientAreaBefore.height - 20, clientAreaAfter.height);
+	assertEquals(List.of(clientAreaAfter), reportedClientAreas,
+			"exactly one Resize must report the changed client area");
+	assertEquals(clientAreaAfter, ctabFolder.getItem(0).getControl().getBounds(),
+			"the selected control must follow the client area");
+}
+
+@Test
+public void test_setRenderer_notifiesClientAreaChange() {
+	createTabFolder(null, 1);
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 0));
+	layOutShell(400, 300);
+	Point sizeBefore = ctabFolder.getSize();
+	Rectangle clientAreaBefore = ctabFolder.getClientArea();
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 10));
+	processEvents();
+
+	assertEquals(sizeBefore, ctabFolder.getSize(), "the folder itself must not have been resized");
+	Rectangle clientAreaAfter = ctabFolder.getClientArea();
+	assertEquals(new Rectangle(clientAreaBefore.x + 10, clientAreaBefore.y + 10, clientAreaBefore.width - 20,
+			clientAreaBefore.height - 20), clientAreaAfter);
+	assertEquals(List.of(clientAreaAfter), reportedClientAreas,
+			"exactly one Resize must report the changed client area");
+	assertEquals(clientAreaAfter, ctabFolder.getItem(0).getControl().getBounds(),
+			"the selected control must follow the client area");
+}
+
+@Test
+public void test_resize_notifiesOnce() {
+	createTabFolder(null, 1);
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 0));
+	layOutShell(400, 300);
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	ctabFolder.setSize(ctabFolder.getSize().x - 50, ctabFolder.getSize().y - 30);
+	processEvents();
+	assertEquals(List.of(ctabFolder.getClientArea()), reportedClientAreas,
+			"resizing the folder must send exactly one Resize");
+}
+
+@Test
+public void test_unchangedClientArea_sendsNoResize() {
+	createTabFolder(null, 1);
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 0));
+	layOutShell(400, 300);
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	ctabFolder.setTabHeight(ctabFolder.getTabHeight());
+	ctabFolder.setRenderer(new TabHeightDependentRenderer(ctabFolder, 0));
+	processEvents();
+	assertEquals(List.of(), reportedClientAreas, "an unchanged client area must not send a Resize");
+}
+
+@Test
+public void test_resizeWithPendingUpdateAndToolTip_notifiesOnce() {
+	createTabFolder(null, 1);
+	layOutShell(400, 300);
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	// as after hovering a tab; updates reset it while the cursor is elsewhere
+	ctabFolder.setToolTipText("tooltip");
+	ctabFolder.setTabPosition(SWT.BOTTOM);
+	ctabFolder.setSize(ctabFolder.getSize().x - 50, ctabFolder.getSize().y - 30);
+	processEvents();
+
+	assertEquals(List.of(ctabFolder.getClientArea()), reportedClientAreas,
+			"resizing the folder while an update is pending must send exactly one Resize");
+	assertEquals(ctabFolder.getClientArea(), ctabFolder.getItem(0).getControl().getBounds(),
+			"the selected control must follow the client area");
+}
+
+@Test
+public void test_setTabPosition_notifiesClientAreaChange() {
+	createTabFolder(null, 1);
+	assertClientAreaChangeIsReported(() -> ctabFolder.setTabPosition(SWT.BOTTOM));
+}
+
+@Test
+public void test_setBorderVisible_notifiesClientAreaChange() {
+	createTabFolder(null, 1);
+	assertClientAreaChangeIsReported(() -> ctabFolder.setBorderVisible(true));
+}
+
+@Test
+public void test_setTabPosition_withResizedTopRight_notifiesClientAreaChange() {
+	createTabFolder(null, 1);
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	topRight.setLayout(new FixedSizeLayout(16, 8));
+	ctabFolder.setTopRight(topRight, SWT.RIGHT);
+	assertClientAreaChangeIsReported(() -> {
+		ctabFolder.setTabPosition(SWT.BOTTOM);
+		topRight.setSize(20, 10);
+	});
+}
+
+private void assertClientAreaChangeIsReported(Runnable change) {
+	layOutShell(400, 300);
+	Point sizeBefore = ctabFolder.getSize();
+	Rectangle clientAreaBefore = ctabFolder.getClientArea();
+	List<Rectangle> reportedClientAreas = recordResizes();
+
+	change.run();
+	processEvents();
+
+	assertEquals(sizeBefore, ctabFolder.getSize(), "the folder itself must not have been resized");
+	Rectangle clientAreaAfter = ctabFolder.getClientArea();
+	assertNotEquals(clientAreaBefore, clientAreaAfter, "the change must affect the client area");
+	assertEquals(List.of(clientAreaAfter), reportedClientAreas,
+			"exactly one Resize must report the changed client area");
+	assertEquals(clientAreaAfter, ctabFolder.getItem(0).getControl().getBounds(),
+			"the selected control must follow the client area");
+}
+
+@Test
+public void test_resizeWrappingTopRight_laterUpdateSendsNoResize() {
+	createTabFolder(null, 3);
+	ctabFolder.setRenderer(new FixedItemWidthRenderer(ctabFolder));
+	Composite topRight = new Composite(ctabFolder, SWT.NONE);
+	topRight.setLayout(new FixedSizeLayout(60, 20));
+	ctabFolder.setTopRight(topRight, SWT.RIGHT | SWT.WRAP);
+	layOutShell(800, 300);
+	ctabFolder.setSize(300, ctabFolder.getSize().y);
+	processEvents();
+	assertTrue(topRight.getBounds().y >= ctabFolder.getTabHeight(), "the compressed tabs must wrap the top right control");
+
+	// the compressed tabs only grow into the new width while the folder handles the resize
+	ctabFolder.setSize(400, ctabFolder.getSize().y);
+	processEvents();
+	assertTrue(topRight.getBounds().y >= ctabFolder.getTabHeight(), "the grown tabs must wrap the top right control again");
+	List<Rectangle> reportedClientAreas = recordResizes();
+	ctabFolder.getItem(0).setText("changed");
+	processEvents();
+
+	assertEquals(List.of(), reportedClientAreas, "an update after the resize must not report the client area again");
+}
+
+private void layOutShell(int width, int height) {
+	shell.setSize(width, height);
+	shell.layout(true, true);
+	processEvents();
+}
+
+private List<Rectangle> recordResizes() {
+	List<Rectangle> reportedClientAreas = new ArrayList<>();
+	ctabFolder.addListener(SWT.Resize, e -> reportedClientAreas.add(ctabFolder.getClientArea()));
+	return reportedClientAreas;
+}
+
+private static final class TabHeightDependentRenderer extends CTabFolderRenderer {
+	private final int margin;
+
+	TabHeightDependentRenderer(CTabFolder parent, int margin) {
+		super(parent);
+		this.margin = margin;
+	}
+
+	@Override
+	protected Rectangle computeTrim(int part, int state, int x, int y, int width, int height) {
+		if (part == PART_BODY) {
+			int tabHeight = parent.getTabHeight();
+			return new Rectangle(x - margin, y - tabHeight - margin, width + 2 * margin,
+					height + tabHeight + 2 * margin);
+		}
+		return super.computeTrim(part, state, x, y, width, height);
+	}
+}
+
+private static final class FixedItemWidthRenderer extends CTabFolderRenderer {
+	FixedItemWidthRenderer(CTabFolder parent) {
+		super(parent);
+	}
+
+	@Override
+	protected Point computeSize(int part, int state, GC gc, int wHint, int hHint) {
+		Point size = super.computeSize(part, state, gc, wHint, hHint);
+		if (part >= 0) {
+			size.x = (state & MINIMUM_SIZE) != 0 ? 20 : 200;
+		}
+		return size;
+	}
 }
 
 /** Layout with a preferred size the test can change at will. */

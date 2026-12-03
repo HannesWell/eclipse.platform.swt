@@ -366,6 +366,7 @@ void createHandle (int index, boolean fixed, boolean scrolled) {
 			if (display.getData (NO_INPUT_METHOD) == null) {
 				imHandle = GTK.gtk_im_multicontext_new ();
 				if (imHandle == 0) error (SWT.ERROR_NO_HANDLES);
+				if (GTK.GTK4) GTK4.gtk_im_context_set_client_widget (imHandle, handle);
 			}
 		}
 	}
@@ -540,9 +541,9 @@ void snapshotBackground (long handle, long snapshot) {
 	/*
 	 * Draw the effective background before children are snapshotted.
 	 *
-	 * SWTFixed widget has no CSS background rule, thus obtain a Cairo
-	 * context from the snapshot and delegate to drawBackground(), which
-	 * paints the background image or color directly via Cairo.
+	 * SWTFixed widget has no CSS background rule, thus append a color node
+	 * for a background color, or obtain a Cairo context from the snapshot
+	 * and delegate to drawBackground() for a background image.
 	 *
 	 * Skip when an explicit background color has been set (state & BACKGROUND):
 	 * GTK4 renders the CSS provider background automatically before calling
@@ -562,10 +563,23 @@ void snapshotBackground (long handle, long snapshot) {
 	int height = (state & ZERO_HEIGHT) != 0 ? 0 : allocation.height;
 	long rect = Graphene.graphene_rect_alloc();
 	Graphene.graphene_rect_init(rect, 0, 0, width, height);
-	long cairo = GTK4.gtk_snapshot_append_cairo(snapshot, rect);
-	if (cairo != 0) {
-		drawBackground(control, 0, cairo, 0, 0, width, height);
-		Cairo.cairo_destroy(cairo);
+	if (control.backgroundImage == null) {
+		/*
+		 * The snapshot of every ancestor runs again when a child is redrawn. A Cairo
+		 * node cannot be diffed, so a new one damages its whole area and makes the
+		 * renderer rasterize and upload it again in every frame. A color node is
+		 * diffed by value, so an unchanged background damages nothing.
+		 */
+		boolean noBackgroundRegion = drawRegion && hooks(SWT.Paint) && cachedNoBackground;
+		if (!noBackgroundRegion) {
+			GTK4.gtk_snapshot_append_color(snapshot, control.getBackgroundGdkRGBA(), rect);
+		}
+	} else {
+		long cairo = GTK4.gtk_snapshot_append_cairo(snapshot, rect);
+		if (cairo != 0) {
+			drawBackground(control, 0, cairo, 0, 0, width, height);
+			Cairo.cairo_destroy(cairo);
+		}
 	}
 	Graphene.graphene_rect_free(rect);
 }
@@ -957,7 +971,16 @@ long gtk3_button_press_event (long widget, long event) {
 	return result;
 }
 
-
+@Override
+int gtk_gesture_press_event (long gesture, int n_press, double x, double y, long event) {
+	int result = super.gtk_gesture_press_event (gesture, n_press, x, y, event);
+	if (result != GTK4.GTK_EVENT_SEQUENCE_NONE || isDisposed ()) return result;
+	// Like GTK3, a click gives the focus to a canvas that listens for keys
+	if ((state & CANVAS) != 0 && (style & SWT.NO_FOCUS) == 0 && hooksKeys ()) {
+		if (n_press == 1 && GDK.gdk_button_event_get_button (event) == 1 && getChildrenCount () == 0) setFocus ();
+	}
+	return result;
+}
 
 @Override
 boolean gtk4_key_press_event(long controller, int keyval, int keycode, int state, long event) {

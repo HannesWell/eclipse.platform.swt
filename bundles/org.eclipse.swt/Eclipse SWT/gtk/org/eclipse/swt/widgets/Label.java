@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2025 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -233,7 +233,12 @@ void createHandle (int index) {
 
 	fixedHandle = OS.g_object_new(display.gtk_fixed_get_type(), 0);
 	if (fixedHandle == 0) error(SWT.ERROR_NO_HANDLES);
-	if (!GTK.GTK4) GTK3.gtk_widget_set_has_window(fixedHandle, true);
+	if (GTK.GTK4) {
+		// GTK4 has no window to clip a label allocated below its minimum width
+		GTK4.gtk_widget_set_overflow(fixedHandle, GTK4.GTK_OVERFLOW_HIDDEN);
+	} else {
+		GTK3.gtk_widget_set_has_window(fixedHandle, true);
+	}
 
 	if ((style & SWT.SEPARATOR) != 0) {
 		if ((style & SWT.HORIZONTAL)!= 0) {
@@ -261,6 +266,9 @@ void createHandle (int index) {
 
 			GTK4.gtk_box_append(handle, labelHandle);
 			GTK4.gtk_box_append(handle, imageHandle);
+			/* Let presses target the box, see eventHandle. */
+			OS.g_object_set(labelHandle, Converter.javaStringToCString("can-target"), false, 0);
+			OS.g_object_set(imageHandle, Converter.javaStringToCString("can-target"), false, 0);
 			gtk_box_set_child_packing(handle, labelHandle, true, true, 0, GTK.GTK_PACK_START);
 			gtk_box_set_child_packing(handle, imageHandle, true, true, 0, GTK.GTK_PACK_START);
 		} else {
@@ -334,6 +342,8 @@ void deregister () {
 
 @Override
 long eventHandle () {
+	/* GTK4 mouse controllers only see presses that target their widget, and the box covers the fixed. */
+	if (GTK.GTK4 && labelHandle != 0) return handle;
 	return fixedHandle;
 }
 
@@ -570,7 +580,7 @@ int setBounds (int x, int y, int width, int height, boolean move, boolean resize
 	* This part of the fix forces the label to be
 	* resized so that it will draw wrapped.
 	*/
-	if (fixWrap) {
+	if (fixWrap && (state & (ZERO_WIDTH | ZERO_HEIGHT)) == 0) {
 		GtkAllocation allocation = new GtkAllocation();
 		GTK.gtk_widget_get_allocation (handle, allocation);
 		int labelWidth = allocation.width;

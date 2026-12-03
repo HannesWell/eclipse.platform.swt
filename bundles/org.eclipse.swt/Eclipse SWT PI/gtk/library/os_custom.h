@@ -27,6 +27,14 @@
 #define GtkCellRendererPixbufClass_sizeof() sizeof(GtkCellRendererPixbufClass)
 #define GtkCellRendererToggle_sizeof() sizeof(GtkCellRendererToggle)
 #define GtkCellRendererToggleClass_sizeof() sizeof(GtkCellRendererToggleClass)
+#else
+/* GTK4 keeps these structs private, use the sizes GLib registered for the types */
+static inline guint swt_class_size(GType type) { GTypeQuery query; g_type_query(type, &query); return query.class_size; }
+static inline guint swt_instance_size(GType type) { GTypeQuery query; g_type_query(type, &query); return query.instance_size; }
+#define GtkCellRendererPixbuf_sizeof() swt_instance_size(GTK_TYPE_CELL_RENDERER_PIXBUF)
+#define GtkCellRendererPixbufClass_sizeof() swt_class_size(GTK_TYPE_CELL_RENDERER_PIXBUF)
+#define GtkCellRendererToggle_sizeof() swt_instance_size(GTK_TYPE_CELL_RENDERER_TOGGLE)
+#define GtkCellRendererToggleClass_sizeof() swt_class_size(GTK_TYPE_CELL_RENDERER_TOGGLE)
 #endif
 #define GtkTextIter_sizeof() sizeof(GtkTextIter)
 #define GtkTreeIter_sizeof() sizeof(GtkTreeIter)
@@ -52,6 +60,7 @@
 #define LIB_ATK "libatk-1.0.so.0"
 #define LIB_FONTCONFIG "libfontconfig.so.1"
 #define LIB_PANGO "libpango-1.0.so.0"
+#define LIB_PANGOFT2 "libpangoft2-1.0.so.0"
 #endif
 
 /* Libraries for dynamic loaded functions */
@@ -59,6 +68,7 @@
 #define ubuntu_menu_proxy_get_LIB LIB_GTK
 #define FcConfigAppFontAddFile_LIB LIB_FONTCONFIG
 #define pango_attr_insert_hyphens_new_LIB LIB_PANGO
+#define pango_fc_font_map_config_changed_LIB LIB_PANGOFT2
 #define g_uri_parse_LIB LIB_GLIB
 #define g_uri_unref_LIB LIB_GLIB
 

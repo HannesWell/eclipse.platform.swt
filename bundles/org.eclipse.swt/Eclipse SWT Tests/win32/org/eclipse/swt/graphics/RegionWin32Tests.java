@@ -13,7 +13,7 @@
  *******************************************************************************/
 package org.eclipse.swt.graphics;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,6 +26,30 @@ import org.junit.jupiter.api.extension.*;
 @ExtendWith(PlatformSpecificExecutionExtension.class)
 @ExtendWith(WithMonitorSpecificScalingExtension.class)
 class RegionWin32Tests {
+
+	@Test
+	public void testRepeatedGetClippingMustNotExhaustHandles() {
+		// Filling a region via GC.getClipping replaces its area, so the region
+		// describes a single area no matter how often it is filled and must not
+		// consume an additional GDI object per call. Windows limits a process to
+		// 10000 GDI objects by default, so retaining one per call makes this loop
+		// run out of handles.
+		Display display = Display.getDefault();
+
+		Image image = new Image(display, 100, 100);
+		GC gc = new GC(image);
+		Region region = new Region(display);
+		try {
+			for (int i = 0; i < 15000; i++) {
+				gc.getClipping(region);
+			}
+			assertEquals(new Rectangle(0, 0, 100, 100), region.getBounds());
+		} finally {
+			region.dispose();
+			gc.dispose();
+			image.dispose();
+		}
+	}
 
 	@Test
 	public void testRegionMustBeScaledOnHandleOfScaledZoomLevel() {
@@ -51,10 +75,10 @@ class RegionWin32Tests {
 		OS.GetRgnBox(scaledRegionHandle, rect);
 		Rectangle scaledBounds = new Rectangle(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
 
-		assertEquals("scaled region's height should be double of unscaled region", bounds.height * scalingFactor, scaledBounds.height);
-		assertEquals("scaled region's width should be double of unscaled region", bounds.width * scalingFactor, scaledBounds.width);
-		assertEquals("scaled region's x position should be double of unscaled region", bounds.x * scalingFactor, scaledBounds.x);
-		assertEquals("scaled region's y position should be double of unscaled region", bounds.y * scalingFactor, scaledBounds.y);
+		assertEquals(bounds.height * scalingFactor, scaledBounds.height, "scaled region's height should be double of unscaled region");
+		assertEquals(bounds.width * scalingFactor, scaledBounds.width, "scaled region's width should be double of unscaled region");
+		assertEquals(bounds.x * scalingFactor, scaledBounds.x, "scaled region's x position should be double of unscaled region");
+		assertEquals(bounds.y * scalingFactor, scaledBounds.y, "scaled region's y position should be double of unscaled region");
 	}
 
 	@Test
@@ -91,7 +115,7 @@ class RegionWin32Tests {
 		region.add(0, 0, 100, 100);
 
 		Region region2 = new Region(display);
-		region.add(50, 50, 100, 100);
+		region2.add(50, 50, 100, 100);
 
 		region.add(region2);
 

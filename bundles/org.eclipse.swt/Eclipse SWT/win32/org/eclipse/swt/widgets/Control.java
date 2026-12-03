@@ -18,6 +18,7 @@ package org.eclipse.swt.widgets;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.atomic.*;
+import java.util.function.*;
 import java.util.stream.*;
 
 import org.eclipse.swt.*;
@@ -138,7 +139,7 @@ public Control (Composite parent, int style) {
 	this.parent = parent;
 	AutoscalingMode parentAutoscaleMode = parent.autoscalingMode;
 	if (parentAutoscaleMode == AutoscalingMode.DISABLED_INHERITED) {
-		this.autoscalingMode = parent.autoscalingMode;
+		this.autoscalingMode = parentAutoscaleMode;
 	}
 	if (!isAutoscalingDisabled()) {
 		this.nativeZoom = getShellZoom();
@@ -957,6 +958,16 @@ void enableDrag (boolean enabled) {
 
 void maybeEnableDarkSystemTheme() {
 	maybeEnableDarkSystemTheme(handle);
+}
+
+/**
+ * Applies the current dark theme settings of the display to this existing control.
+ */
+void updateDarkSystemTheme() {
+}
+
+void forEachInControlTree(Consumer<Control> action) {
+	action.accept(this);
 }
 
 void enableWidget (boolean enabled) {
@@ -2250,6 +2261,10 @@ public boolean print (GC gc) {
 	checkWidget ();
 	if (gc == null) error (SWT.ERROR_NULL_ARGUMENT);
 	if (gc.isDisposed ()) error (SWT.ERROR_INVALID_ARGUMENT);
+	return printWindow (gc, 0);
+}
+
+boolean printWindow (GC gc, int printWindowFlags) {
 	long topHandle = topHandle ();
 	long hdc = gc.handle;
 	int state = 0;
@@ -2293,7 +2308,6 @@ public boolean print (GC gc) {
 	}
 	int flags = OS.RDW_UPDATENOW | OS.RDW_ALLCHILDREN;
 	OS.RedrawWindow (topHandle, null, 0, flags);
-	int printWindowFlags = 0;
 	/*
 	 * Undocumented flag in windows, which also allows the capturing
 	 * of GPU-drawn areas, e.g. an embedded Edge WebView2.
@@ -2357,6 +2371,8 @@ void printWidget (long hwnd, long hdc, GC gc, int printWindowFlags) {
 		}
 		int bits1 = OS.GetWindowLong (hwnd, OS.GWL_STYLE);
 		int bits2 = OS.GetWindowLong (hwnd, OS.GWL_EXSTYLE);
+		// Only a child window can be obscured or clipped by its parents
+		if ((bits1 & OS.WS_CHILD) == 0) fixPrintWindow = false;
 		long hwndInsertAfter = OS.GetWindow (hwnd, OS.GW_HWNDPREV);
 		/*
 		* Bug in Windows.  For some reason, when GetWindow ()
@@ -3326,7 +3342,8 @@ public void setBounds (Rectangle rect) {
 	if (rect == null) error (SWT.ERROR_NULL_ARGUMENT);
 	int zoom = computeBoundsZoom();
 	Rectangle boundsInPixels = Win32DPIUtils.pointToPixel(rect, zoom);
-	fitInParentBounds(boundsInPixels, zoom);
+	Rectangle.OfFloat floatRect = Rectangle.OfFloat.from(rect);
+	fitInParentBounds(boundsInPixels, floatRect.getX() + floatRect.getWidth(), floatRect.getY() + floatRect.getHeight(), zoom);
 	setBoundsInPixels(boundsInPixels);
 }
 
@@ -3351,26 +3368,33 @@ public void setBounds (Rectangle rect) {
  * smaller than their calculated size
  * </ul>
  * Thus, reduce the control size in case it would not fit anyway
+ * <p>
+ * The tolerance is one point plus half a pixel, checked in points against the
+ * requested right and bottom edge.
  */
-private void fitInParentBounds(Rectangle boundsInPixels, int zoom) {
-	if (parent == null) {
+private void fitInParentBounds(Rectangle boundsInPixels, float rightInPoints, float bottomInPoints, int zoom) {
+	if (parent == null || this instanceof Shell) {
+		// A Shell is a geometric top-level element and must not be fit into any
+		// logical parent's bounds — even if it has another Shell set as parent
+		// (which denotes an owner relationship, not geometric containment).
 		return;
 	}
 	Rectangle parentBoundsInPixels = parent.getBoundsInPixels();
+	// Compared as points * zoom vs. pixels * 100 to be exact at ties; the epsilon
+	// only absorbs float noise of fractional input
+	double maxErrorScaled = zoom + 50 + 0.01;
 	// Check if child does not fit into parent, but that it would fit when taking an
 	// off-by-one for the width/height in points into account, as such an off-by-one
 	// can happen when doing bounds calculations in points due to rounding (e.g., in
 	// layouts)
 	boolean childNotFittingHorizontally = parentBoundsInPixels.width < boundsInPixels.x + boundsInPixels.width;
-	boolean childFittingHorizontallyWithOffByOne = parentBoundsInPixels.width >= boundsInPixels.x + boundsInPixels.width
-			- Win32DPIUtils.pointToPixel(1.0f, zoom);
-	if (childNotFittingHorizontally && childFittingHorizontallyWithOffByOne) {
+	double horizontalOverflowScaled = (double) rightInPoints * zoom - 100.0 * parentBoundsInPixels.width;
+	if (childNotFittingHorizontally && horizontalOverflowScaled <= maxErrorScaled) {
 		boundsInPixels.width = parentBoundsInPixels.width - boundsInPixels.x;
 	}
 	boolean childNotFittingVertically = parentBoundsInPixels.height < boundsInPixels.y + boundsInPixels.height;
-	boolean childFittingVerticallyWithOffByOne = parentBoundsInPixels.height >= boundsInPixels.y + boundsInPixels.height
-			- Win32DPIUtils.pointToPixel(1.0f, zoom);
-	if (childNotFittingVertically && childFittingVerticallyWithOffByOne) {
+	double verticalOverflowScaled = (double) bottomInPoints * zoom - 100.0 * parentBoundsInPixels.height;
+	if (childNotFittingVertically && verticalOverflowScaled <= maxErrorScaled) {
 		boundsInPixels.height = parentBoundsInPixels.height - boundsInPixels.y;
 	}
 }
@@ -3397,11 +3421,12 @@ public boolean setAutoscalingMode(AutoscalingMode autoscalingMode) {
 	if (nativeZoom != newZoom) {
 		nativeZoom = newZoom;
 		Event zoomChangedEvent = createZoomChangedEvent(newZoom, false);
+		Shell shell = getShell();
 		startZoomChangeTask(zoomChangedEvent);
 		try {
-			notifyListeners(SWT.ZoomChanged, zoomChangedEvent);
+			notifyZoomChanged(this, zoomChangedEvent);
 		} finally {
-			completeZoomChangeTask(zoomChangedEvent, getShell());
+			completeZoomChangeTask(zoomChangedEvent, shell);
 		}
 	}
 	return true;
@@ -3579,13 +3604,10 @@ public boolean setFocus () {
 public void setFont (Font font) {
 	checkWidget ();
 	Font newFont = font;
-	if (newFont != null) {
-		if (newFont.isDisposed()) error(SWT.ERROR_INVALID_ARGUMENT);
-		newFont = Font.win32_new(newFont, nativeZoom);
-	}
 	long hFont = 0;
 	if (newFont != null) {
 		if (newFont.isDisposed()) error(SWT.ERROR_INVALID_ARGUMENT);
+		newFont = Font.win32_new(newFont, nativeZoom);
 		hFont = Font.win32_getHandle(newFont);
 	}
 	this.font = newFont;
@@ -3958,12 +3980,15 @@ public void setSize (Point size) {
 }
 
 private void setSize(Point size, int zoom) {
-	// Use the exact (non-rounded) bounds to apply proper rounding when converting the size from point to pixel
-	Rectangle bounds = Win32DPIUtils.pixelToPoint(Rectangle.OfFloat.from(getBoundsInPixels()), zoom);
-	bounds.width = size.x;
-	bounds.height = size.y;
-	Rectangle boundsInPixels = Win32DPIUtils.pointToPixel(bounds, zoom);
-	fitInParentBounds(boundsInPixels, zoom);
+	Rectangle currentBoundsInPixels = getBoundsInPixels();
+	Point sizeInPixels = Win32DPIUtils.pointToPixelAsSize(size, zoom);
+	Rectangle boundsInPixels = new Rectangle(currentBoundsInPixels.x, currentBoundsInPixels.y, sizeInPixels.x, sizeInPixels.y);
+	// Use the rounded integer point location (as layouts see it), not the exact
+	// fractional location; the half-pixel tolerance in fitInParentBounds accounts
+	// for location rounding and relies on whole-point child edges to separate
+	// 1-point rounding noise from real 2-point overflows.
+	Point location = Win32DPIUtils.pixelToPointAsLocation(new Point(currentBoundsInPixels.x, currentBoundsInPixels.y), zoom);
+	fitInParentBounds(boundsInPixels, location.x + size.x, location.y + size.y, zoom);
 	setSizeInPixels(boundsInPixels.width, boundsInPixels.height);
 }
 
@@ -4132,18 +4157,11 @@ public void setVisible (boolean visible) {
 }
 
 void sort (int [] items) {
-	/* Shell Sort from K&R, pg 108 */
-	int length = items.length;
-	for (int gap=length/2; gap>0; gap/=2) {
-		for (int i=gap; i<length; i++) {
-			for (int j=i-gap; j>=0; j-=gap) {
-				if (items [j] <= items [j + gap]) {
-					int swap = items [j];
-					items [j] = items [j + gap];
-					items [j + gap] = swap;
-				}
-			}
-		}
+	Arrays.sort (items);
+	for (int i = 0, j = items.length - 1; i < j; i++, j--) {
+		int swap = items [i];
+		items [i] = items [j];
+		items [j] = swap;
 	}
 }
 
@@ -6035,6 +6053,14 @@ static class DPIChangeExecution {
 	private final Event event;
 	private final AtomicInteger taskCount = new AtomicInteger();
 	private boolean asyncExec;
+	/**
+	 * Collects the failures of the zoom change processing of individual widgets for
+	 * the complete zoom change. A failure is reported to the exception handlers of
+	 * the {@link Display} immediately, but is only propagated once the zoom change
+	 * has been processed by all widgets, so that a single failing widget does not
+	 * leave the remaining ones rendered with a stale zoom.
+	 */
+	private final ExceptionStash exceptions = new ExceptionStash();
 
 	private DPIChangeExecution(Event event, boolean asyncExec) {
 		this.event = event;
@@ -6056,16 +6082,33 @@ static class DPIChangeExecution {
 	}
 
 	/**
-	 * Completes a task registered with {@link #startTask()} and lays out the given
-	 * shell if it was the last outstanding task of this zoom change.
+	 * Completes a task registered with {@link #startTask()}. If it was the last
+	 * outstanding task, the given shell is laid out and the collected failures are
+	 * propagated, as the zoom change has then been processed by all widgets.
 	 */
 	private void completeTask(Shell shell) {
 		// Deliberately not requiring the count to be exactly zero: if the accounting
-		// of tasks was ever off, laying out the shell once too often is preferable to
-		// not laying it out at all
-		if (taskCount.decrementAndGet() <= 0 && event.doit && !shell.isDisposed()) {
-			shell.layout(true, true);
+		// of tasks was ever off, completing the zoom change once too often is
+		// preferable to not completing it at all
+		if (taskCount.decrementAndGet() > 0) {
+			return;
 		}
+		try {
+			if (event.doit && !shell.isDisposed()) {
+				shell.layout(true, true);
+			}
+		} catch (Error | RuntimeException ex) {
+			exceptions.stash(ex);
+		}
+		exceptions.close();
+	}
+
+	/**
+	 * Collects a failure of the zoom change processing of a single widget, see
+	 * {@link Widget#stashZoomChangeFailure(Event, Throwable)}.
+	 */
+	void stash(Throwable throwable) {
+		exceptions.stash(throwable);
 	}
 
 	/**
@@ -6147,8 +6190,9 @@ void sendZoomChangedEvent(Event event, Shell shell) {
 		startZoomChangeTask(event);
 		dpiExecData.process(this, () -> {
 			try {
-				if (!this.isDisposed() && event.doit) {
-					notifyListeners(SWT.ZoomChanged, event);
+				if (event.doit) {
+					// The disposal of this control is handled by the send itself
+					notifyZoomChanged(this, event);
 				}
 			} finally {
 				completeZoomChangeTask(event, shell);
@@ -6197,8 +6241,8 @@ void handleDPIChange(Event event, float scalingFactor) {
 			setBackgroundImage(image);
 		}
 	}
-	if (getRegion() != null) {
-		setRegion(getRegion());
+	if (region != null) {
+		setRegion(region);
 	}
 }
 

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2024 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -17,6 +17,7 @@ import static org.eclipse.swt.browser.LocationListener.changedAdapter;
 import static org.eclipse.swt.browser.LocationListener.changingAdapter;
 import static org.eclipse.swt.browser.ProgressListener.completedAdapter;
 import static org.eclipse.swt.browser.VisibilityWindowListener.showAdapter;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -135,7 +136,7 @@ public class Test_org_eclipse_swt_browser_Browser extends Test_org_eclipse_swt_w
 	}
 
 	static int testNumber;
-	int openedDescriptors;
+	static int maxOpenedDescriptors;
 	static List<String> initialOpenedDescriptors = new ArrayList<>();
 
 	List<Browser> createdBroswers = new ArrayList<>();
@@ -164,7 +165,6 @@ public static void setupEdgeEnvironment() {
 @BeforeEach
 public void setUp(TestInfo testInfo) {
 	this.testInfo = testInfo;
-	super.setUp();
 	testNumber ++;
 	secondsToWaitTillFail = Math.max(15, debug_show_browser_timeout_seconds);
 
@@ -181,11 +181,8 @@ public void setUp(TestInfo testInfo) {
 
 	String shellTitle = testInfo.getDisplayName();
 	if (SwtTestUtil.isGTK) {
-
 		// Note, webkitGtk version is only available once Browser is instantiated.
-		String webkitGtkVersionStr = System.getProperty("org.eclipse.swt.internal.webkitgtk.version"); //$NON-NLS-1$
-
-		shellTitle = shellTitle + " Webkit version: " + webkitGtkVersionStr;
+		shellTitle = shellTitle + " Webkit version: " + getWebKitGtkVersion();
 	}
 	shell.setText(shellTitle);
 	setWidget(browser); // For browser to occupy the whole shell, not just half of it.
@@ -196,7 +193,6 @@ public void setUp(TestInfo testInfo) {
 		processUiEvents();
 
 		descriptors = Collections.unmodifiableList(getOpenedDescriptors());
-		System.out.println("\n### Descriptors opened BEFORE " + testInfo.getDisplayName() + ": " + descriptors.size());
 	}
 }
 
@@ -247,7 +243,8 @@ protected void afterDispose(Display display) {
 		processUiEvents();
 	}
 	if (SwtTestUtil.isGTK) {
-		int descriptorDiff = reportOpenedDescriptors();
+		// A disposed browser releases its descriptors asynchronously, only report a new maximum
+		int descriptorDiff = getOpenedDescriptors().size() - maxOpenedDescriptors;
 		if(descriptorDiff > 0) {
 			processUiEvents();
 			try {
@@ -256,36 +253,27 @@ protected void afterDispose(Display display) {
 				e.printStackTrace();
 			}
 			processUiEvents();
-			descriptorDiff = reportOpenedDescriptors();
-			if(descriptorDiff > 0) {
-				processUiEvents();
-			}
+			reportOpenedDescriptors();
 		}
 	}
 }
 
-private int reportOpenedDescriptors() {
+private void reportOpenedDescriptors() {
 	List<String> newDescriptors = getOpenedDescriptors();
-	System.out.println("\n### Descriptors opened AFTER " + testInfo.getDisplayName() + ": " + newDescriptors.size());
 	int count = newDescriptors.size();
-	int diffToPrevious = count - descriptors.size();
-	int diffToInitial = count - initialOpenedDescriptors.size();
-	if(diffToPrevious > 0) {
-		System.out.println("Delta to previous test: " + diffToPrevious);
-		List<String> newDescriptorsCopy = new ArrayList<>(newDescriptors);
-		newDescriptors.removeAll(descriptors);
-		newDescriptors.forEach(p -> System.out.println("\t" + p));
-		System.out.println();
-
-		System.out.println("Delta to first test: " + diffToInitial);
-		if(diffToInitial > testNumber + 50) {
-			newDescriptorsCopy.removeAll(initialOpenedDescriptors);
-			newDescriptorsCopy.forEach(p -> System.out.println("\t" + p));
-			fail("Too many (" + diffToInitial + ") leaked file descriptors: " + newDescriptorsCopy);
-		}
-		System.out.println("########################################\n");
+	if (count <= maxOpenedDescriptors) {
+		return;
 	}
-	return diffToPrevious;
+	maxOpenedDescriptors = count;
+	int diffToInitial = count - initialOpenedDescriptors.size();
+	List<String> newDescriptorsCopy = new ArrayList<>(newDescriptors);
+	newDescriptors.removeAll(descriptors);
+	System.out.println("### " + count + " descriptors opened after " + testInfo.getDisplayName() + " (" + diffToInitial
+			+ " more than in first test), new: " + newDescriptors);
+	if(diffToInitial > testNumber + 50) {
+		newDescriptorsCopy.removeAll(initialOpenedDescriptors);
+		fail("Too many (" + diffToInitial + ") leaked file descriptors: " + newDescriptorsCopy);
+	}
 }
 
 private Browser createBrowser(Shell s, int flags) {
@@ -2282,6 +2270,55 @@ public void test_evaluate_evaluation_failed_exception() {
 }
 
 /**
+ * Test that evaluate() fails fast once the WebKitGTK web process is gone and
+ * that JavaScript works again after a new page has been loaded.
+ */
+@Test
+public void test_evaluate_afterWebProcessTerminated() {
+	assumeTrue(SwtTestUtil.isGTK, "The web process is specific to WebKitGTK");
+	String[] webKitVersion = getWebKitGtkVersion().split("\\.");
+ 	int webKitMajor = Integer.parseInt(webKitVersion[0]);
+ 	int webKitMinor = Integer.parseInt(webKitVersion[1]);
+ 	assumeTrue(webKitMajor > 2 || webKitMajor == 2 && webKitMinor >= 20, "web-process-terminated requires WebKitGTK 2.20+");
+	AtomicBoolean loaded = new AtomicBoolean();
+	browser.addProgressListener(completedAdapter(event -> loaded.set(true)));
+	browser.setText("<html><body>HelloWorld</body></html>");
+	shell.open();
+	assertTrue(waitForPassCondition(loaded::get), "Initial page did not load");
+
+	List<ProcessHandle> webProcesses = ProcessHandle.current().descendants()
+			.filter(p -> p.info().command().orElse("").endsWith("WebKitWebProcess"))
+			.toList();
+	assumeFalse(webProcesses.isEmpty(), "No WebKitWebProcess found to terminate");
+	webProcesses.forEach(ProcessHandle::destroyForcibly);
+
+	SWTException terminationError = null;
+	Instant deadline = Instant.now().plusSeconds(secondsToWaitTillFail);
+	while (terminationError == null && Instant.now().isBefore(deadline)) {
+		processUiEvents();
+		try {
+			browser.evaluate("return 1;");
+		} catch (SWTException e) {
+			if (e.getMessage().startsWith("The web process")) {
+				terminationError = e;
+			}
+		}
+	}
+	assertNotNull(terminationError, "evaluate() did not report the terminated web process");
+	assertEquals(SWT.ERROR_FAILED_EVALUATE, terminationError.code);
+
+	Instant start = Instant.now();
+	assertThrows(SWTException.class, () -> browser.evaluate("return 1;"));
+	assertTrue(Duration.between(start, Instant.now()).toMillis() < 1000, "evaluate() should fail immediately");
+	assertFalse(browser.execute("1;"));
+
+	loaded.set(false);
+	browser.setText("<html><body>Reloaded</body></html>");
+	assertTrue(waitForPassCondition(loaded::get), "Page did not load after the web process terminated");
+	assertEquals(1.0, browser.evaluate("return 1;"));
+}
+
+/**
  * Test the evaluate() api that returns an array of numbers. Functionality based on Snippet308.
  * Only wait till success. Otherwise timeout after 3 seconds.
  */
@@ -2318,6 +2355,20 @@ public void test_evaluate_array_numbers() {
 	String message = "".equals(additionalErrorInfo.get()) ? "Javascript did not call java" :
 				"Javascript called java, but passed wrong values: " + additionalErrorInfo.get();
 	assertTrue(passed, message);
+}
+
+/**
+ * Test that evaluate() still returns arrays on a page that replaced the global Reflect object.
+ */
+@Test
+public void test_evaluate_array_pageReplacesReflect() {
+	AtomicBoolean loaded = new AtomicBoolean();
+	browser.addProgressListener(completedAdapter(event -> loaded.set(true)));
+	browser.setText("<html><body><script>window.Reflect = 1;</script>HelloWorld</body></html>");
+	shell.open();
+	assertTrue(waitForPassCondition(loaded::get), "Page did not load");
+
+	assertArrayEquals(new Object[] { 1.0, 2.0 }, (Object[]) browser.evaluate("return [1, 2]"));
 }
 
 /**
@@ -3492,7 +3543,7 @@ private static boolean isTestRelatedFileDescriptor(String fileDescriptorPath) {
 
 private static String resolveSymLink(Path path) {
 	try {
-		return Files.isSymbolicLink(path) ? Files.readSymbolicLink(path).toString() : path.toString();
+		return Files.isSymbolicLink(path) ? Files.readSymbolicLink(path).toString() : null;
 	} catch (IOException e) {
 		e.printStackTrace();
 	}
@@ -3503,6 +3554,10 @@ private static void processUiEvents() {
 	Display display = Display.getCurrent();
 	while (display != null && !display.isDisposed() && display.readAndDispatch()) {
 	}
+}
+
+private static String getWebKitGtkVersion() {
+	return System.getProperty("org.eclipse.swt.internal.webkitgtk.version"); //$NON-NLS-1$
 }
 
 }

@@ -409,7 +409,7 @@ long gtk3_button_release_event (long widget, long event) {
 @Override
 int gtk_gesture_press_event(long gesture, int n_press, double x, double y, long event) {
 	int result = super.gtk_gesture_press_event(gesture, n_press, x, y, event);
-	if (result != GTK4.GTK_EVENT_SEQUENCE_NONE) return result;
+	if (result != GTK4.GTK_EVENT_SEQUENCE_NONE || isDisposed()) return result;
 
 	if (GTK.gtk_gesture_single_get_current_button(gesture) != 1 || n_press != 1) return result;
 
@@ -463,6 +463,18 @@ long gtk3_event_after (long widget, long gdkEvent) {
 			break;
 	}
 	return result;
+}
+
+@Override
+void gtk4_focus_enter_event(long controller, long event) {
+	super.gtk4_focus_enter_event(controller, event);
+	if (!isDisposed()) redraw();
+}
+
+@Override
+void gtk4_focus_leave_event(long controller, long event) {
+	super.gtk4_focus_leave_event(controller, event);
+	if (!isDisposed()) redraw();
 }
 
 @Override
@@ -951,6 +963,16 @@ void styleLinkParts() {
 		Point point = offsets [i];
 		layout.setStyle (linkStyle, point.x, point.y);
 	}
+}
+
+@Override
+boolean setTabItemFocus (boolean next) {
+	if (!super.setTabItemFocus (next)) return false;
+	if (offsets.length > 0) {
+		focusIndex = next ? 0 : offsets.length - 1;
+		redraw ();
+	}
+	return true;
 }
 
 @Override

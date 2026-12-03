@@ -97,7 +97,7 @@ class WebKit extends WebBrowser {
 	long webView;
 	long pageId;
 
-	int failureCount, lastKeyCode, lastCharCode;
+	int failureCount;
 
 	boolean ignoreDispose;
 	boolean tlsError;
@@ -105,6 +105,9 @@ class WebKit extends WebBrowser {
 	String tlsErrorUriString;
 	URI tlsErrorUri;
 	String tlsErrorType;
+
+	/** Why the web process terminated, or {@code null} while it is running. */
+	String webProcessTerminationReason;
 
 	private final ControlListener browserMoveListener = ControlListener.controlMovedAdapter(this::browserShellMoved);
 	private Point searchShellLocation;
@@ -157,35 +160,14 @@ class WebKit extends WebBrowser {
 	static Map<LONG, Integer> webKitDownloadStatus = new HashMap<> ();
 
 	static final String ABOUT_BLANK = "about:blank"; //$NON-NLS-1$
-	static final String CLASSNAME_EXTERNAL = "External"; //$NON-NLS-1$
-	static final String FUNCTIONNAME_CALLJAVA = "callJava"; //$NON-NLS-1$
-	static final String HEADER_CONTENTTYPE = "content-type"; //$NON-NLS-1$
-	static final String MIMETYPE_FORMURLENCODED = "application/x-www-form-urlencoded"; //$NON-NLS-1$
-	static final String OBJECTNAME_EXTERNAL = "external"; //$NON-NLS-1$
 	static final String PROPERTY_LENGTH = "length"; //$NON-NLS-1$
-	static final String PROPERTY_PROXYHOST = "network.proxy_host"; //$NON-NLS-1$
-	static final String PROPERTY_PROXYPORT = "network.proxy_port"; //$NON-NLS-1$
 	static final String PROTOCOL_FILE = "file://"; //$NON-NLS-1$
 	static final String PROTOCOL_HTTP = "http://"; //$NON-NLS-1$
 	static final String URI_FILEROOT = "file:///"; //$NON-NLS-1$
 	static final String USER_AGENT = "user-agent"; //$NON-NLS-1$
-	static final int MAX_PORT = 65535;
 	static final int MAX_PROGRESS = 100;
-	static final int[] MIN_VERSION = {1, 2, 0};
-	static final int SENTINEL_KEYPRESS = -1;
+	static final int[] MIN_VERSION = {2, 6, 0};
 	static final char SEPARATOR_FILE = File.separatorChar;
-	static final int STOP_PROPOGATE = 1;
-
-	static final String DOMEVENT_DRAGSTART = "dragstart"; //$NON-NLS-1$
-	static final String DOMEVENT_KEYDOWN = "keydown"; //$NON-NLS-1$
-	static final String DOMEVENT_KEYPRESS = "keypress"; //$NON-NLS-1$
-	static final String DOMEVENT_KEYUP = "keyup"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEDOWN = "mousedown"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEUP = "mouseup"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEMOVE = "mousemove"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEOUT = "mouseout"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEOVER = "mouseover"; //$NON-NLS-1$
-	static final String DOMEVENT_MOUSEWHEEL = "mousewheel"; //$NON-NLS-1$
 
 	static final byte[] SWT_PROTOCOL = Converter.wcsToMbcs("swt", true); // $NON-NLS-1$
 	static final byte[] JSON_MIME_TYPE = Converter.wcsToMbcs("application/json", true); // $NON-NLS-1$
@@ -207,6 +189,7 @@ class WebKit extends WebBrowser {
 	static final int DOWNLOAD_STARTED = 14;
 	static final int WIDGET_EVENT = 15; // Used for events like keyboard/mouse input. See Bug 528549 and Bug 533833.
 	static final int LOAD_FAILED_TLS = 16;
+	static final int WEB_PROCESS_TERMINATED = 17;
 
 	static final String KEY_CHECK_SUBWINDOW = "org.eclipse.swt.internal.control.checksubwindow"; //$NON-NLS-1$
 
@@ -432,13 +415,53 @@ static long JSDOMEventProc (long arg0, long event, long user_data) {
 								}
 								return 1;
 							}
+							case GDK.GDK_Return:
+							case GDK.GDK_KP_Enter: {
+								/*
+								* Composite always reports Return as handled to suppress the GTK default
+								* button, so send the SWT events directly to learn whether SWT consumed it.
+								*/
+								Event keyEvent = new Event ();
+								keyEvent.widget = browser;
+								keyEvent.type = SWT.KeyDown;
+								keyEvent.time = GDK.gdk_event_get_time (event);
+								keyEvent.keyCode = key[0] == GDK.GDK_KP_Enter ? SWT.KEYPAD_CR : SWT.CR;
+								keyEvent.character = SWT.CR;
+								if (key[0] == GDK.GDK_KP_Enter) keyEvent.keyLocation = SWT.KEYPAD;
+								if ((state[0] & GDK.GDK_MOD1_MASK) != 0) keyEvent.stateMask |= SWT.ALT;
+								if ((state[0] & GDK.GDK_SHIFT_MASK) != 0) keyEvent.stateMask |= SWT.SHIFT;
+								if ((state[0] & GDK.GDK_CONTROL_MASK) != 0) keyEvent.stateMask |= SWT.CONTROL;
+								if ((state[0] & GDK.GDK_BUTTON1_MASK) != 0) keyEvent.stateMask |= SWT.BUTTON1;
+								if ((state[0] & GDK.GDK_BUTTON2_MASK) != 0) keyEvent.stateMask |= SWT.BUTTON2;
+								if ((state[0] & GDK.GDK_BUTTON3_MASK) != 0) keyEvent.stateMask |= SWT.BUTTON3;
+								boolean doit;
+								try { // evaluate() should not block during listener, see Escape above
+									nonBlockingEvaluate++;
+									doit = browser.webBrowser.sendKeyEvent (keyEvent);
+								} finally {
+									nonBlockingEvaluate--;
+								}
+								return doit && !browser.isDisposed () ? 0 : 1;
+							}
 						}
 					}
 					break;
 				}
 			}
 			if (browser != null) {
-				GTK3.gtk_widget_event (browser.handle, event);
+				boolean consumed = GTK3.gtk_widget_event (browser.handle, event);
+				/*
+				* A key press not consumed by the page is re-emitted by WebKitGTK to the
+				* focus widget, which is delivered to SWT a second time. Stop the key from
+				* reaching WebKit if SWT already consumed it (e.g. key binding or traversal).
+				* Return is handled above when the Browser has focus. Otherwise Composite's
+				* default button suppression is not a sign that SWT consumed it.
+				*/
+				if (consumed && GDK.gdk_event_get_event_type (event) == GDK.GDK_KEY_PRESS) {
+					int [] keyval = new int [1];
+					GDK.gdk_event_get_keyval (event, keyval);
+					if (keyval[0] != GDK.GDK_Return && keyval[0] != GDK.GDK_KP_Enter) return 1;
+				}
 			}
 		}
 		return 0;
@@ -596,7 +619,7 @@ long webkit_authenticate (long web_view, long request){
 
 		if (!event.doit) {
 			WebKitGTK.webkit_authentication_request_cancel (request);
-			return 0;
+			return 1;
 		}
 		if (event.user != null && event.password != null) {
 			byte[] userBytes = Converter.wcsToMbcs (event.user, true);
@@ -604,7 +627,7 @@ long webkit_authenticate (long web_view, long request){
 			long credentials = WebKitGTK.webkit_credential_new (userBytes, passwordBytes, WebKitGTK.WEBKIT_CREDENTIAL_PERSISTENCE_NONE);
 			WebKitGTK.webkit_authentication_request_authenticate(request, credentials);
 			WebKitGTK.webkit_credential_free(credentials);
-			return 0;
+			return 1;
 		}
 	}
 	return 0;
@@ -625,6 +648,7 @@ long webViewProc (long handle, long arg0, long user_data) {
 		case NOTIFY_PROGRESS: return webkit_notify_progress (handle, arg0);
 		case NOTIFY_TITLE: return webkit_notify_title (handle, arg0);
 		case AUTHENTICATE: return webkit_authenticate (handle, arg0);
+		case WEB_PROCESS_TERMINATED: return webkit_web_process_terminated (handle, (int) arg0);
 		default: return 0;
 	}
 }
@@ -745,6 +769,11 @@ public void create (Composite parent, int style) {
 	// gboolean user_function (WebKitWebView *web_view,  WebKitAuthenticationRequest *request,  gpointer user_data)
 	OS.g_signal_connect (webView, WebKitGTK.authenticate, 					Proc3.getAddress (), AUTHENTICATE);
 
+	// void user_function (WebKitWebView *web_view, WebKitWebProcessTerminationReason reason, gpointer user_data)
+	if (WebKitGTK.webkit_get_minor_version() >= 20) {
+		OS.g_signal_connect (webView, WebKitGTK.web_process_terminated, Proc3.getAddress (), WEB_PROCESS_TERMINATED);
+	}
+
 	if (GTK.GTK4) {
 		// (!) Note this one's a 'NetworkSession' signal, not WebView. See:
 		// https://webkitgtk.org/reference/webkitgtk/stable/signal.NetworkSession.download-started.html
@@ -791,12 +820,16 @@ public void create (Composite parent, int style) {
 	OS.g_object_set (settings, WebKitGTK.enable_developer_extras, 1, 0);
 	//disable hardware acceleration due to  https://bugs.webkit.org/show_bug.cgi?id=239429#c11
 	//even evolution ended up doing the same https://gitlab.gnome.org/GNOME/evolution/-/commit/eb62ccaa28bbbca7668913ce7d8056a6d75f9b05
-	if (GTK.GTK4) {
-		// "1" is "never" in webkitgtk6 https://webkitgtk.org/reference/webkitgtk/stable/enum.HardwareAccelerationPolicy.html#never
-		OS.g_object_set (settings, WebKitGTK.hardware_acceleration_policy, 1, 0);
-	} else {
-		// "2" is "never" in webkitgtk4 https://webkitgtk.org/reference/webkit2gtk/stable/enum.HardwareAccelerationPolicy.html#never
-		OS.g_object_set (settings, WebKitGTK.hardware_acceleration_policy, 2, 0);
+	// Only before WebKitGTK 2.53: from 2.53 on, the web process aborts when a page needs
+	// compositing while hardware acceleration is disabled, e.g. on document.startViewTransition()
+	if (WebKitGTK.webkit_get_major_version() == 2 && WebKitGTK.webkit_get_minor_version() < 53) {
+		if (GTK.GTK4) {
+			// "1" is "never" in webkitgtk6 https://webkitgtk.org/reference/webkitgtk/stable/enum.HardwareAccelerationPolicy.html#never
+			OS.g_object_set (settings, WebKitGTK.hardware_acceleration_policy, 1, 0);
+		} else {
+			// "2" is "never" in webkitgtk4 https://webkitgtk.org/reference/webkit2gtk/stable/enum.HardwareAccelerationPolicy.html#never
+			OS.g_object_set (settings, WebKitGTK.hardware_acceleration_policy, 2, 0);
+		}
 	}
 
 	OS.g_object_set (settings, WebKitGTK.default_charset, utfBytes, 0);
@@ -1092,6 +1125,11 @@ private static class Webkit2AsyncToSync {
 	 * If in doubt, you should use nonBlockingExecute() where possible :-).
 	 */
 	static Object runjavascript(String script, Browser browser, long webView) {
+		String terminationReason = ((WebKit) browser.webBrowser).webProcessTerminationReason;
+		if (terminationReason != null) {
+			throw new SWTException(SWT.ERROR_FAILED_EVALUATE, "The web process " + terminationReason
+					+ ", JavaScript cannot be executed until a new page is loaded.\nScript that was evaluated:\n" + script);
+		}
 		if (nonBlockingEvaluate > 0) {
 			// Execute script, but do not wait for async call to complete. (assume it does). Bug 512001.
 			if (GTK.GTK4) {
@@ -1501,368 +1539,8 @@ public String getUrl () {
 	return url;
 }
 
-boolean handleDOMEvent (long event, int type) {
-	/*
-	* This method handles JS events that are received through the DOM
-	* listener API that was introduced in WebKitGTK 1.4.
-	*/
-	String typeString = null;
-	boolean isMouseEvent = false;
-	switch (type) {
-		case SWT.DragDetect: {
-			typeString = "dragstart"; //$NON-NLS-1$
-			isMouseEvent = true;
-			break;
-		}
-		case SWT.MouseDown: {
-			typeString = "mousedown"; //$NON-NLS-1$
-			isMouseEvent = true;
-			break;
-		}
-		case SWT.MouseMove: {
-			typeString = "mousemove"; //$NON-NLS-1$
-			isMouseEvent = true;
-			break;
-		}
-		case SWT.MouseUp: {
-			typeString = "mouseup"; //$NON-NLS-1$
-			isMouseEvent = true;
-			break;
-		}
-		case SWT.MouseWheel: {
-			typeString = "mousewheel"; //$NON-NLS-1$
-			isMouseEvent = true;
-			break;
-		}
-		case SWT.KeyDown: {
-			typeString = "keydown"; //$NON-NLS-1$
-			break;
-		}
-		case SWT.KeyUp: {
-			typeString = "keyup"; //$NON-NLS-1$
-			break;
-		}
-		case SENTINEL_KEYPRESS: {
-			typeString = "keypress"; //$NON-NLS-1$
-			break;
-		}
-	}
 
-	if (isMouseEvent) {
-		int screenX = (int)WebKitGTK.webkit_dom_mouse_event_get_screen_x (event);
-		int screenY = (int)WebKitGTK.webkit_dom_mouse_event_get_screen_y (event);
-		int button = (int)WebKitGTK.webkit_dom_mouse_event_get_button (event) + 1;
-		boolean altKey = WebKitGTK.webkit_dom_mouse_event_get_alt_key (event) != 0;
-		boolean ctrlKey = WebKitGTK.webkit_dom_mouse_event_get_ctrl_key (event) != 0;
-		boolean shiftKey = WebKitGTK.webkit_dom_mouse_event_get_shift_key (event) != 0;
-		boolean metaKey = WebKitGTK.webkit_dom_mouse_event_get_meta_key (event) != 0;
-		int detail = (int)WebKitGTK.webkit_dom_ui_event_get_detail (event);
-		boolean hasRelatedTarget = false; //WebKitGTK.webkit_dom_mouse_event_get_related_target (event) != 0;
-		return handleMouseEvent(typeString, screenX, screenY, detail, button, altKey, ctrlKey, shiftKey, metaKey, hasRelatedTarget);
-	}
 
-	/* key event */
-	int keyEventState = 0;
-	long eventPtr = GTK3.gtk_get_current_event ();
-	if (eventPtr != 0) {
-		int eventType = GDK.gdk_event_get_event_type(eventPtr);
-		int [] state = new int[1];
-		if (GTK.GTK4) {
-			state[0] = GDK.gdk_event_get_modifier_state(eventPtr);
-		} else {
-			GDK.gdk_event_get_state(eventPtr, state);
-		}
-		switch (eventType) {
-			case GDK.GDK_KEY_PRESS:
-			case GDK.GDK_KEY_RELEASE:
-				keyEventState = state[0];
-				break;
-		}
-		if (GTK.GTK4) {
-			OS.g_object_unref(eventPtr);
-		} else {
-			GDK.gdk_event_free (eventPtr);
-		}
-	}
-	int keyCode = (int)WebKitGTK.webkit_dom_ui_event_get_key_code (event);
-	int charCode = (int)WebKitGTK.webkit_dom_ui_event_get_char_code (event);
-	boolean altKey = (keyEventState & GDK.GDK_MOD1_MASK) != 0;
-	boolean ctrlKey = (keyEventState & GDK.GDK_CONTROL_MASK) != 0;
-	boolean shiftKey = (keyEventState & GDK.GDK_SHIFT_MASK) != 0;
-	return handleKeyEvent(typeString, keyCode, charCode, altKey, ctrlKey, shiftKey, false);
-}
-
-boolean handleEventFromFunction (Object[] arguments) {
-	/*
-	* Prior to WebKitGTK 1.4 there was no API for hooking DOM listeners.
-	* As a workaround, eventFunction was introduced to capture JS events
-	* and report them back to the java side.  This method handles these
-	* events by extracting their arguments and passing them to the
-	* handleKeyEvent()/handleMouseEvent() event handler methods.
-	*/
-
-	/*
-	* The arguments for key events are:
-	* 	argument 0: type (String)
-	* 	argument 1: keyCode (Double)
-	* 	argument 2: charCode (Double)
-	* 	argument 3: altKey (Boolean)
-	* 	argument 4: ctrlKey (Boolean)
-	* 	argument 5: shiftKey (Boolean)
-	* 	argument 6: metaKey (Boolean)
-	* 	returns doit
-	*
-	* The arguments for mouse events are:
-	* 	argument 0: type (String)
-	* 	argument 1: screenX (Double)
-	* 	argument 2: screenY (Double)
-	* 	argument 3: detail (Double)
-	* 	argument 4: button (Double)
-	* 	argument 5: altKey (Boolean)
-	* 	argument 6: ctrlKey (Boolean)
-	* 	argument 7: shiftKey (Boolean)
-	* 	argument 8: metaKey (Boolean)
-	* 	argument 9: hasRelatedTarget (Boolean)
-	* 	returns doit
-	*/
-
-	String type = (String)arguments[0];
-	if (type.equals (DOMEVENT_KEYDOWN) || type.equals (DOMEVENT_KEYPRESS) || type.equals (DOMEVENT_KEYUP)) {
-		return handleKeyEvent(
-			type,
-			((Double)arguments[1]).intValue (),
-			((Double)arguments[2]).intValue (),
-			((Boolean)arguments[3]).booleanValue (),
-			((Boolean)arguments[4]).booleanValue (),
-			((Boolean)arguments[5]).booleanValue (),
-			((Boolean)arguments[6]).booleanValue ());
-	}
-
-	return handleMouseEvent(
-		type,
-		((Double)arguments[1]).intValue (),
-		((Double)arguments[2]).intValue (),
-		((Double)arguments[3]).intValue (),
-		(arguments[4] != null ? ((Double)arguments[4]).intValue () : 0) + 1,
-		((Boolean)arguments[5]).booleanValue (),
-		((Boolean)arguments[6]).booleanValue (),
-		((Boolean)arguments[7]).booleanValue (),
-		((Boolean)arguments[8]).booleanValue (),
-		((Boolean)arguments[9]).booleanValue ());
-}
-
-boolean handleKeyEvent (String type, int keyCode, int charCode, boolean altKey, boolean ctrlKey, boolean shiftKey, boolean metaKey) {
-	if (type.equals (DOMEVENT_KEYDOWN)) {
-		keyCode = translateKey (keyCode);
-		lastKeyCode = keyCode;
-		switch (keyCode) {
-			case SWT.SHIFT:
-			case SWT.CONTROL:
-			case SWT.ALT:
-			case SWT.CAPS_LOCK:
-			case SWT.NUM_LOCK:
-			case SWT.SCROLL_LOCK:
-			case SWT.COMMAND:
-			case SWT.ESC:
-			case SWT.TAB:
-			case SWT.PAUSE:
-			case SWT.BS:
-			case SWT.INSERT:
-			case SWT.DEL:
-			case SWT.HOME:
-			case SWT.END:
-			case SWT.PAGE_UP:
-			case SWT.PAGE_DOWN:
-			case SWT.ARROW_DOWN:
-			case SWT.ARROW_UP:
-			case SWT.ARROW_LEFT:
-			case SWT.ARROW_RIGHT:
-			case SWT.F1:
-			case SWT.F2:
-			case SWT.F3:
-			case SWT.F4:
-			case SWT.F5:
-			case SWT.F6:
-			case SWT.F7:
-			case SWT.F8:
-			case SWT.F9:
-			case SWT.F10:
-			case SWT.F11:
-			case SWT.F12: {
-				/* keypress events will not be received for these keys, so send KeyDowns for them now */
-
-				Event keyEvent = new Event ();
-				keyEvent.widget = browser;
-				keyEvent.type = type.equals (DOMEVENT_KEYDOWN) ? SWT.KeyDown : SWT.KeyUp;
-				keyEvent.keyCode = keyCode;
-				switch (keyCode) {
-					case SWT.BS: keyEvent.character = SWT.BS; break;
-					case SWT.DEL: keyEvent.character = SWT.DEL; break;
-					case SWT.ESC: keyEvent.character = SWT.ESC; break;
-					case SWT.TAB: keyEvent.character = SWT.TAB; break;
-				}
-				lastCharCode = keyEvent.character;
-				keyEvent.stateMask = (altKey ? SWT.ALT : 0) | (ctrlKey ? SWT.CTRL : 0) | (shiftKey ? SWT.SHIFT : 0) | (metaKey ? SWT.COMMAND : 0);
-				keyEvent.stateMask &= ~keyCode;		/* remove current keydown if it's a state key */
-				final int stateMask = keyEvent.stateMask;
-				if (!sendKeyEvent (keyEvent) || browser.isDisposed ()) return false;
-
-				if (browser.isFocusControl ()) {
-					if (keyCode == SWT.TAB && (stateMask & (SWT.CTRL | SWT.ALT)) == 0) {
-						browser.getDisplay ().asyncExec (() -> {
-							if (browser.isDisposed ()) return;
-							if (browser.getDisplay ().getFocusControl () == null) {
-								int traversal = (stateMask & SWT.SHIFT) != 0 ? SWT.TRAVERSE_TAB_PREVIOUS : SWT.TRAVERSE_TAB_NEXT;
-								browser.traverse (traversal);
-							}
-						});
-					}
-				}
-				break;
-			}
-		}
-		return true;
-	}
-
-	if (type.equals (DOMEVENT_KEYPRESS)) {
-		/*
-		* if keydown could not determine a keycode for this key then it's a
-		* key for which key events are not sent (eg.- the Windows key)
-		*/
-		if (lastKeyCode == 0) return true;
-
-		lastCharCode = charCode;
-		if (ctrlKey && (0 <= lastCharCode && lastCharCode <= 0x7F)) {
-			if ('a' <= lastCharCode && lastCharCode <= 'z') lastCharCode -= 'a' - 'A';
-			if (64 <= lastCharCode && lastCharCode <= 95) lastCharCode -= 64;
-		}
-
-		Event keyEvent = new Event ();
-		keyEvent.widget = browser;
-		keyEvent.type = SWT.KeyDown;
-		keyEvent.keyCode = lastKeyCode;
-		keyEvent.character = (char)lastCharCode;
-		keyEvent.stateMask = (altKey ? SWT.ALT : 0) | (ctrlKey ? SWT.CTRL : 0) | (shiftKey ? SWT.SHIFT : 0) | (metaKey ? SWT.COMMAND : 0);
-		return sendKeyEvent (keyEvent) && !browser.isDisposed ();
-	}
-
-	/* keyup */
-
-	keyCode = translateKey (keyCode);
-	if (keyCode == 0) {
-		/* indicates a key for which key events are not sent */
-		return true;
-	}
-	if (keyCode != lastKeyCode) {
-		/* keyup does not correspond to the last keydown */
-		lastKeyCode = keyCode;
-		lastCharCode = 0;
-	}
-
-	Event keyEvent = new Event ();
-	keyEvent.widget = browser;
-	keyEvent.type = SWT.KeyUp;
-	keyEvent.keyCode = lastKeyCode;
-	keyEvent.character = (char)lastCharCode;
-	keyEvent.stateMask = (altKey ? SWT.ALT : 0) | (ctrlKey ? SWT.CTRL : 0) | (shiftKey ? SWT.SHIFT : 0) | (metaKey ? SWT.COMMAND : 0);
-	switch (lastKeyCode) {
-		case SWT.SHIFT:
-		case SWT.CONTROL:
-		case SWT.ALT:
-		case SWT.COMMAND: {
-			keyEvent.stateMask |= lastKeyCode;
-		}
-	}
-	browser.notifyListeners (keyEvent.type, keyEvent);
-	lastKeyCode = lastCharCode = 0;
-	return keyEvent.doit && !browser.isDisposed ();
-}
-
-boolean handleMouseEvent (String type, int screenX, int screenY, int detail, int button, boolean altKey, boolean ctrlKey, boolean shiftKey, boolean metaKey, boolean hasRelatedTarget) {
-	/*
-	 * MouseOver and MouseOut events are fired any time the mouse enters or exits
-	 * any element within the Browser.  To ensure that SWT events are only
-	 * fired for mouse movements into or out of the Browser, do not fire an
-	 * event if there is a related target element.
-	 */
-
-	/*
-	* The following is intentionally commented because MouseOver and MouseOut events
-	* are not being hooked until https://bugs.webkit.org/show_bug.cgi?id=35246 is fixed.
-	*/
-	//if (type.equals (DOMEVENT_MOUSEOVER) || type.equals (DOMEVENT_MOUSEOUT)) {
-	//	if (((Boolean)arguments[9]).booleanValue ()) return true;
-	//}
-
-	/*
-	 * The position of mouse events is received in screen-relative coordinates
-	 * in order to handle pages with frames, since frames express their event
-	 * coordinates relative to themselves rather than relative to their top-
-	 * level page.  Convert screen-relative coordinates to be browser-relative.
-	 */
-	Point position = browser.getDisplay ().map (null, browser, screenX, screenY);
-
-	Event mouseEvent = new Event ();
-	mouseEvent.widget = browser;
-	mouseEvent.x = position.x;
-	mouseEvent.y = position.y;
-	int mask = (altKey ? SWT.ALT : 0) | (ctrlKey ? SWT.CTRL : 0) | (shiftKey ? SWT.SHIFT : 0) | (metaKey ? SWT.COMMAND : 0);
-	mouseEvent.stateMask = mask;
-
-	if (type.equals (DOMEVENT_MOUSEDOWN)) {
-		mouseEvent.type = SWT.MouseDown;
-		mouseEvent.count = detail;
-		mouseEvent.button = button;
-		browser.notifyListeners (mouseEvent.type, mouseEvent);
-		if (browser.isDisposed ()) return true;
-		if (detail == 2) {
-			mouseEvent = new Event ();
-			mouseEvent.type = SWT.MouseDoubleClick;
-			mouseEvent.widget = browser;
-			mouseEvent.x = position.x;
-			mouseEvent.y = position.y;
-			mouseEvent.stateMask = mask;
-			mouseEvent.count = detail;
-			mouseEvent.button = button;
-			browser.notifyListeners (mouseEvent.type, mouseEvent);
-		}
-		return true;
-	}
-
-	if (type.equals (DOMEVENT_MOUSEUP)) {
-		mouseEvent.type = SWT.MouseUp;
-		mouseEvent.count = detail;
-		mouseEvent.button = button;
-	} else if (type.equals (DOMEVENT_MOUSEMOVE)) {
-		mouseEvent.type = SWT.MouseMove;
-	} else if (type.equals (DOMEVENT_MOUSEWHEEL)) {
-		mouseEvent.type = SWT.MouseWheel;
-		mouseEvent.count = detail;
-
-	/*
-	* The following is intentionally commented because MouseOver and MouseOut events
-	* are not being hooked until https://bugs.webkit.org/show_bug.cgi?id=35246 is fixed.
-	*/
-	//} else if (type.equals (DOMEVENT_MOUSEOVER)) {
-	//	mouseEvent.type = SWT.MouseEnter;
-	//} else if (type.equals (DOMEVENT_MOUSEOUT)) {
-	//	mouseEvent.type = SWT.MouseExit;
-
-	} else if (type.equals (DOMEVENT_DRAGSTART)) {
-		mouseEvent.type = SWT.DragDetect;
-		mouseEvent.button = button;
-		switch (mouseEvent.button) {
-			case 1: mouseEvent.stateMask |= SWT.BUTTON1; break;
-			case 2: mouseEvent.stateMask |= SWT.BUTTON2; break;
-			case 3: mouseEvent.stateMask |= SWT.BUTTON3; break;
-			case 4: mouseEvent.stateMask |= SWT.BUTTON4; break;
-			case 5: mouseEvent.stateMask |= SWT.BUTTON5; break;
-		}
-	}
-
-	browser.notifyListeners (mouseEvent.type, mouseEvent);
-	return true;
-}
 
 long handleLoadCommitted (long uri, boolean top) {
 	int length = C.strlen (uri);
@@ -2354,9 +2032,7 @@ static long webkit_download_decide_destination(long webKitDownload, long suggest
 			path = URI_FILEROOT + path;
 			byte[] uriBytes = Converter.wcsToMbcs (path, true);
 
-			if (WebKitGTK.webkit_get_minor_version() >= 6) {
-				WebKitGTK.webkit_download_set_allow_overwrite (webKitDownload, true);
-			}
+			WebKitGTK.webkit_download_set_allow_overwrite (webKitDownload, true);
 			WebKitGTK.webkit_download_set_destination (webKitDownload, uriBytes);
 			((WebKit)browser.webBrowser).openDownloadWindow(webKitDownload, fileName);
 		}
@@ -2503,6 +2179,8 @@ long webkit_decide_policy (long web_view, long decision, int decision_type, long
 long webkit_load_changed (long web_view, int status, long user_data) {
 	switch (status) {
 		case WebKitGTK.WEBKIT2_LOAD_COMMITTED: {
+			// A committed page implies a running web process, possibly a newly spawned one.
+			webProcessTerminationReason = null;
 			long uri = WebKitGTK.webkit_web_view_get_uri (webView);
 			return handleLoadCommitted (uri, true);
 		}
@@ -2592,6 +2270,25 @@ long webkit_load_failed_tls (long web_view, long failing_uri, long certificate, 
 		default -> SWT.getMessage("SWT_InvalidCert_GenericError");
 		};
 	}
+	return 0;
+}
+
+/**
+ * WebKitWebView 'web-process-terminated' signal (WebKitGTK 2.20+).
+ * - void user_function (WebKitWebView *web_view, WebKitWebProcessTerminationReason reason, gpointer user_data)
+ * - GTK3: https://webkitgtk.org/reference/webkit2gtk/stable/signal.WebView.web-process-terminated.html
+ * - GTK4: https://webkitgtk.org/reference/webkitgtk/stable/signal.WebView.web-process-terminated.html
+ * Until a new page is committed, evaluate() and execute() fail immediately instead of timing out.
+ */
+long webkit_web_process_terminated (long web_view, int reason) {
+	webProcessTerminationReason = switch (reason) {
+	case WebKitGTK.WEBKIT_WEB_PROCESS_CRASHED -> "crashed";
+	case WebKitGTK.WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT -> "exceeded its memory limit";
+	case WebKitGTK.WEBKIT_WEB_PROCESS_TERMINATED_BY_API -> "was terminated by API";
+	default -> "terminated (reason " + reason + ")";
+	};
+	System.err.println("SWT WebKit: The web process " + webProcessTerminationReason + " (URL: " + getUrl() + ")."
+			+ " JavaScript cannot be executed until a new page is loaded.");
 	return 0;
 }
 

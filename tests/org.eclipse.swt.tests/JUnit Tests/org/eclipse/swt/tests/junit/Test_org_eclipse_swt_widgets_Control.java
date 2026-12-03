@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -47,6 +48,7 @@ import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Cursor;
 import org.eclipse.swt.graphics.Font;
 import org.eclipse.swt.graphics.GC;
+import org.eclipse.swt.graphics.Image;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.layout.FillLayout;
@@ -639,6 +641,29 @@ public void test_setBackgroundAlphaLorg_eclipse_swt_graphics_Color() {
 	assertEquals(color, control.getBackground());
 }
 @Test
+public void test_setBackgroundSameColorAgain() {
+	Color color = new Color(255, 0, 0);
+	control.setBackground(color);
+	control.setBackground(new Color(255, 0, 0));
+	assertEquals(color, control.getBackground());
+	control.setBackground(null);
+	assertNotEquals(color, control.getBackground());
+	control.setBackground(color);
+	assertEquals(color, control.getBackground());
+
+	Color transparent = new Color(255, 0, 0, 0);
+	control.setBackground(transparent);
+	Image image = new Image(control.getDisplay(), 10, 10);
+	try {
+		control.setBackgroundImage(image);
+		control.setBackground(transparent);
+		assertEquals(transparent, control.getBackground());
+	} finally {
+		control.setBackgroundImage(null);
+		image.dispose();
+	}
+}
+@Test
 public void test_setBackgroundDisposedColorLorg_eclipse_swt_graphics_Color() {
 	Color color = new Color(255, 0, 0);
 	color.dispose();
@@ -715,6 +740,12 @@ public void test_setTextDirection() {
 @Test
 public void test_setFocus() {
 	control.setFocus();
+}
+@Test
+public void test_getFont_defaultIsSameInstance() {
+	Font font = control.getFont();
+	assertNotNull(font);
+	assertSame(font, control.getFont());
 }
 @Test
 public void test_setFontLorg_eclipse_swt_graphics_Font() {

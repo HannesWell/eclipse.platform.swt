@@ -18,7 +18,7 @@ package org.eclipse.swt.internal.webkit;
 import org.eclipse.swt.internal.*;
 import org.eclipse.swt.internal.gtk.*;
 
-public class WebKitGTK extends C {
+public class WebKitGTK {
 
 	public static boolean LibraryLoaded;
 
@@ -65,6 +65,10 @@ public class WebKitGTK extends C {
 	public static final int WEBKIT2_LOAD_REDIRECTED = 1;
 	public static final int WEBKIT2_LOAD_COMMITTED = 2;
 	public static final int WEBKIT2_LOAD_FINISHED = 3;
+
+	public static final int WEBKIT_WEB_PROCESS_CRASHED = 0;
+	public static final int WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT = 1;
+	public static final int WEBKIT_WEB_PROCESS_TERMINATED_BY_API = 2;
 
 	public static final int WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION = 0;
 	public static final int WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION = 1;
@@ -134,6 +138,9 @@ public class WebKitGTK extends C {
 
 	// Signal to indicate when the view should be shown to user. I.e, page load is complete.
 	public static final byte[] ready_to_show = ascii ("ready-to-show"); // $NON-NLS-1$
+
+	// The web process crashed, exceeded its memory limit or was terminated by API.
+	public static final byte[] web_process_terminated = ascii ("web-process-terminated"); // $NON-NLS-1$
 
 	/** Properties: */
 	// GTK3: https://webkitgtk.org/reference/webkit2gtk/stable/class.Settings.html#properties
@@ -265,47 +272,11 @@ public static final native long webkit_cookie_manager_get_cookies_finish(long co
 public static final native void webkit_credential_free(long credential);
 
 /** @method flags=dynamic */
-public static final native long webkit_web_context_allow_tls_certificate_for_host(long webKitWebContext, long GTlsCertificate, byte[] constGCharHost);
-
-/** @method flags=dynamic */
-public static final native long webkit_web_context_get_type();
+public static final native void webkit_web_context_allow_tls_certificate_for_host(long webKitWebContext, long GTlsCertificate, byte[] constGCharHost);
 
 /** @method flags=dynamic */
 public static final native long webkit_credential_new(byte[] username, byte[] password, int persistence);
 
-
-/** @method flags=dynamic */
-public static final native int webkit_dom_event_target_add_event_listener(long target, byte[] name, long handler, int bubble, long userData);
-
-/** @method flags=dynamic */
-public static final native int webkit_dom_mouse_event_get_alt_key(long self);
-
-/** @method flags=dynamic */
-public static final native short webkit_dom_mouse_event_get_button(long self);
-
-/** @method flags=dynamic */
-public static final native int webkit_dom_mouse_event_get_ctrl_key(long self);
-
-/** @method flags=dynamic */
-public static final native int webkit_dom_mouse_event_get_meta_key(long self);
-
-/** @method flags=dynamic */
-public static final native long webkit_dom_mouse_event_get_screen_x(long self);
-
-/** @method flags=dynamic */
-public static final native long webkit_dom_mouse_event_get_screen_y(long self);
-
-/** @method flags=dynamic */
-public static final native int webkit_dom_mouse_event_get_shift_key(long self);
-
-/** @method flags=dynamic */
-public static final native long webkit_dom_ui_event_get_char_code(long self);
-
-/** @method flags=dynamic */
-public static final native long webkit_dom_ui_event_get_detail(long self);
-
-/** @method flags=dynamic */
-public static final native long webkit_dom_ui_event_get_key_code(long self);
 
 /** @method flags=dynamic */
 public static final native void webkit_download_cancel(long download);
@@ -318,9 +289,6 @@ public static final native long webkit_download_get_request(long download);
 
 /** @method flags=dynamic */
 public static final native long webkit_download_get_response(long download);
-
-/** @method flags=dynamic */
-public static final native long webkit_download_get_type();
 
 /** @method flags=dynamic */
 public static final native long webkit_uri_response_get_content_length(long response);
@@ -371,7 +339,7 @@ public static final native void webkit_policy_decision_ignore(long decision);
 public static final native long webkit_web_context_get_default();
 
 /** @method flags=dynamic */
-public static final native long webkit_network_session_allow_tls_certificate_for_host(long session, long certificate, byte[] constGCharHost);
+public static final native void webkit_network_session_allow_tls_certificate_for_host(long session, long certificate, byte[] constGCharHost);
 
 /** @method flags=dynamic */
 public static final native long webkit_network_session_get_default();
@@ -569,10 +537,6 @@ public static final native int jsc_value_to_int32(long value);
 /**
  * @method flags=dynamic
  */
-public static final native boolean jsc_value_is_typed_array(long value);
-/**
- * @method flags=dynamic
- */
 public static final native long jsc_value_object_get_property(long value, byte[] name);
 /**
  * @method flags=dynamic
@@ -585,9 +549,6 @@ public static final native void webkit_web_view_stop_loading(long web_view);
 
 /** @method flags=dynamic */
 public static final native void webkit_website_data_manager_clear(long manager, long types, long timespan, long cancellable, long callback, long user_data);
-
-/** @method flags=dynamic */
-public static final native long webkit_response_policy_decision_get_request(long decision);
 
 /** @method flags=dynamic */
 public static final native long webkit_response_policy_decision_get_response(long decision);
@@ -617,7 +578,7 @@ public static final native long webkit_uri_scheme_request_get_uri (long request)
 public static final native long webkit_uri_scheme_request_get_web_view(long request);
 
 /** @method flags=dynamic */
-public static final native long webkit_user_content_manager_add_script(long manager, long script);
+public static final native void webkit_user_content_manager_add_script(long manager, long script);
 
 /** @method flags=dynamic */
 public static final native void webkit_user_content_manager_remove_all_scripts(long manager);
@@ -643,15 +604,12 @@ public static final native long webkit_web_view_get_find_controller(long webView
 public static final native void webkit_find_controller_search(long findController, byte[] textToSearch, int options, int max_match_count);
 
 /** @method flags=dynamic */
-public static final native long webkit_find_controller_search_next(long findController);
+public static final native void webkit_find_controller_search_next(long findController);
 
 /** @method flags=dynamic */
-public static final native long webkit_find_controller_search_previous(long findController);
+public static final native void webkit_find_controller_search_previous(long findController);
 
 /** @method flags=dynamic */
-public static final native long webkit_find_controller_search_finish(long findController);
-
-/* --------------------- start SWT natives --------------------- */
-public static final native int GdkRectangle_sizeof();
+public static final native void webkit_find_controller_search_finish(long findController);
 
 }

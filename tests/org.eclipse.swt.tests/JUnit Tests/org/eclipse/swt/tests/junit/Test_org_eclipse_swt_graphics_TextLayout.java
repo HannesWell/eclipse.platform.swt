@@ -17,6 +17,7 @@ package org.eclipse.swt.tests.junit;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -305,6 +306,32 @@ public void test_getLineOffsets() {
 		offsets = layout.getLineOffsets();
 		expected = new int [] {0, 2, 4};
 		assertArrayEquals(expected, offsets);
+	} finally {
+		layout.dispose();
+	}
+}
+
+@Test
+public void test_getLineOffsetsOfLongWrappedText() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		StringBuilder text = new StringBuilder();
+		for (int i = 0; i < 500; i++) {
+			text.append("w\u00e9rd \u20ac").append(i).append(' ');
+		}
+		layout.setText(text.toString());
+		layout.setWidth(200);
+		int[] offsets = layout.getLineOffsets();
+		int lineCount = layout.getLineCount();
+		assertTrue(lineCount > 10, "text should wrap into many lines");
+		assertEquals(lineCount + 1, offsets.length);
+		assertEquals(0, offsets[0]);
+		assertEquals(text.length(), offsets[lineCount]);
+		for (int line = 0; line < lineCount; line++) {
+			assertTrue(offsets[line] < offsets[line + 1], "line " + line + " is empty");
+			assertEquals(line, layout.getLineIndex(offsets[line]), "start of line " + line);
+			assertEquals(line, layout.getLineIndex(offsets[line + 1] - 1), "end of line " + line);
+		}
 	} finally {
 		layout.dispose();
 	}
@@ -1209,6 +1236,20 @@ public void test_Bug579335_win32_StyledText_LongLine() {
 			image.dispose();
 		if (font != null)
 			font.dispose();
+	}
+}
+
+@Test
+public void test_wordOffsetsKeepSurrogatePairs() {
+	TextLayout layout = new TextLayout(display);
+	try {
+		layout.setText("a\uD83D\uDE00b");
+		for (int movement : new int[] { SWT.MOVEMENT_WORD, SWT.MOVEMENT_WORD_START }) {
+			assertNotEquals(2, layout.getNextOffset(1, movement));
+			assertNotEquals(2, layout.getPreviousOffset(3, movement));
+		}
+	} finally {
+		layout.dispose();
 	}
 }
 }

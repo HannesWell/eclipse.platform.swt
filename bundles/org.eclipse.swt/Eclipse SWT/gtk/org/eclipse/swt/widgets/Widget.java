@@ -20,6 +20,7 @@ import org.eclipse.swt.*;
 import org.eclipse.swt.events.*;
 import org.eclipse.swt.graphics.*;
 import org.eclipse.swt.internal.*;
+import org.eclipse.swt.internal.cairo.*;
 import org.eclipse.swt.internal.gtk.*;
 import org.eclipse.swt.internal.gtk3.*;
 import org.eclipse.swt.internal.gtk4.*;
@@ -244,7 +245,11 @@ public abstract class Widget {
 	static final int NOTIFY_DEFAULT_WIDTH = 106;
 	static final int NOTIFY_MAXIMIZED = 107;
 	static final int COMPUTE_SIZE = 108;
-	static final int LAST_SIGNAL = 109;
+	static final int NOTIFY_FOCUS_WIDGET = 109;
+	static final int CURSOR_CHANGED = 110;
+	/* GtkTreeSelection::changed, not blocked by the selection API of Tree, Table and List like CHANGED */
+	static final int SELECTION_CHANGED = 111;
+	static final int LAST_SIGNAL = 112;
 
 	static final String IS_ACTIVE = "org.eclipse.swt.internal.control.isactive"; //$NON-NLS-1$
 	static final String KEY_CHECK_SUBWINDOW = "org.eclipse.swt.internal.control.checksubwindow"; //$NON-NLS-1$
@@ -577,20 +582,6 @@ public void dispose () {
 }
 
 long dpiChanged (long object, long arg0) {
-	int oldScaleFactor = DPIUtil.getDeviceZoom() / 100;
-	int newScaleFactor = GTK.gtk_widget_get_scale_factor(object);
-
-	if (oldScaleFactor != newScaleFactor) {
-		display.dpiChanged(newScaleFactor);
-
-		Event event = new Event();
-		event.type = SWT.ZoomChanged;
-		event.widget = this;
-		event.detail = newScaleFactor;
-		event.doit = true;
-		notifyListeners(SWT.ZoomChanged, event);
-	}
-
 	return 0;
 }
 
@@ -822,6 +813,14 @@ int gtk_gesture_release_event(long gesture, int n_press, double x, double y, lon
 }
 
 /**
+ * Another gesture took over the press of the click gesture, e.g. a drag source.
+ *
+ * @param gesture the click gesture
+ */
+void gtk_gesture_cancel_event(long gesture) {
+}
+
+/**
  * @param controller the corresponding controller responsible for capturing the event
  * @param x the x coordinate
  * @param y the y coordinate
@@ -899,6 +898,14 @@ boolean gtk4_scroll_event(long controller, double dx, double dy, long event) {
 }
 
 long gtk_changed (long widget) {
+	return 0;
+}
+
+long gtk_cursor_changed (long widget) {
+	return 0;
+}
+
+long gtk_selection_changed (long selection) {
 	return 0;
 }
 
@@ -1143,10 +1150,6 @@ long gtk_text_buffer_insert_text (long widget, long iter, long text, long length
 	return 0;
 }
 
-long gtk_timer () {
-	return 0;
-}
-
 long gtk_toggled (long renderer, long pathStr) {
 	return 0;
 }
@@ -1191,10 +1194,6 @@ int fontHeight (long font, long widgetHandle) {
 	int descent = OS.pango_font_metrics_get_descent (metrics);
 	OS.pango_font_metrics_unref (metrics);
 	return OS.PANGO_PIXELS (ascent + descent);
-}
-
-long filterProc(long xEvent, long gdkEvent, long data2) {
-	return 0;
 }
 
 boolean filters (int eventType) {
@@ -2169,19 +2168,18 @@ boolean setKeyState (Event javaEvent, long event) {
 					group = display.getLatinKeyGroup();
 				}
 
-				long keymap = 0;
 				long display = GDK.gdk_display_get_default();
 				if (GTK.GTK4) {
-					//TODO: GTK4 Get keymap or find alternative for gdk_keymap_translate_keyboard_state (no longer exist in GTK4)
+					/* Like GTK3 below, take the keyCode from the unmodified key: Shift+A reports 'a' */
+					int keycode = GDK.gdk_key_event_get_keycode(event);
+					if (GDK.gdk_display_translate_key(display, keycode, 0, group, keyval, effective_group, level, consumed_modifiers)) {
+						javaEvent.keyCode = (int) GDK.gdk_keyval_to_unicode (keyval [0]);
+					} else {
+						javaEvent.keyCode = (int) GDK.gdk_keyval_to_unicode (eventKeyval [0]);
+					}
 				} else {
-					keymap = GDK.gdk_keymap_get_for_display(display);
-				}
-
-				short [] keyCode = new short [1];
-				if (GTK.GTK4) {
-					keyval[0] = (short) GDK.gdk_key_event_get_keyval(event);
-					javaEvent.keyCode = (int) GDK.gdk_keyval_to_unicode (keyval [0]);
-				} else {
+					long keymap = GDK.gdk_keymap_get_for_display(display);
+					short [] keyCode = new short [1];
 					GDK.gdk_event_get_keycode(event, keyCode);
 					if (GDK.gdk_keymap_translate_keyboard_state (keymap, keyCode[0],
 							0, group, keyval, effective_group, level, consumed_modifiers)) {
@@ -2294,6 +2292,15 @@ void snapshotBackground (long handle, long snapshot) {
 }
 
 /**
+ * Pushes a mask that the whole widget is drawn through, popped by the caller.
+ *
+ * @return whether a mask was pushed
+ */
+boolean snapshotPushMask (long handle, long snapshot) {
+	return false;
+}
+
+/**
  * Converts an incoming snapshot into a gtk_draw() call, complete with
  * a Cairo context. Used by subclasses to
  * trigger painting at the appropriate point in the snapshot order.
@@ -2305,12 +2312,15 @@ void snapshotPaint (long handle, long snapshot) {
 	Graphene.graphene_rect_init(rect, 0, 0, allocation.width, allocation.height);
 
 	long cairo = GTK4.gtk_snapshot_append_cairo(snapshot, rect);
-	if (cairo != 0) {
-		Rectangle bounds = new Rectangle(0, 0, allocation.width, allocation.height);
-		gtk4_draw(handle, cairo, bounds);
+	try {
+		if (cairo != 0) {
+			Rectangle bounds = new Rectangle(0, 0, allocation.width, allocation.height);
+			gtk4_draw(handle, cairo, bounds);
+		}
+	} finally {
+		if (cairo != 0) Cairo.cairo_destroy(cairo);
+		Graphene.graphene_rect_free(rect);
 	}
-
-	Graphene.graphene_rect_free(rect);
 }
 
 /**
@@ -2601,6 +2611,7 @@ long windowProc (long handle, long user_data) {
 		case ACTIVATE: return gtk_activate (handle);
 		case CHANGED: return gtk_changed (handle);
 		case CLICKED: return gtk_clicked (handle);
+		case CURSOR_CHANGED: return gtk_cursor_changed (handle);
 		case CLOSE_REQUEST: return gtk_close_request (handle);
 		case CREATE_MENU_PROXY: return gtk_create_menu_proxy (handle);
 		case DAY_SELECTED: return gtk_day_selected (handle);
@@ -2616,6 +2627,7 @@ long windowProc (long handle, long user_data) {
 		case START_INTERACTIVE_SEARCH: return gtk_start_interactive_search (handle);
 		case STYLE_UPDATED: return gtk_style_updated (handle);
 		case SELECT: return gtk_select (handle);
+		case SELECTION_CHANGED: return gtk_selection_changed (handle);
 		case SELECTION_DONE: return gtk_selection_done (handle);
 		case SHOW: return gtk_show (handle);
 		case VALUE_CHANGED: return gtk_value_changed(handle);
@@ -2785,6 +2797,23 @@ void gtk_widget_hide(long widget) {
 void gtk_widget_show(long widget) {
 	if (GTK.GTK4) GTK.gtk_widget_set_visible(widget, true);
 	else GTK3.gtk_widget_show(widget);
+}
+
+/**
+ * Sets the text direction of the widget and of all its descendants. A GTK
+ * widget without an explicit direction uses the default direction instead of
+ * the one of its parent.
+ */
+void setOrientation(long widget, int direction) {
+	if (widget == 0) return;
+	GTK.gtk_widget_set_direction(widget, direction);
+	if (GTK.GTK4) {
+		for (long child = GTK4.gtk_widget_get_first_child(widget); child != 0; child = GTK4.gtk_widget_get_next_sibling(child)) {
+			setOrientation(child, direction);
+		}
+	} else {
+		GTK3.gtk_container_forall(widget, display.setDirectionProc, direction);
+	}
 }
 
 }

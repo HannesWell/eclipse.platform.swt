@@ -587,6 +587,8 @@ void createWidget () {
 		if (fieldEditor != null && nsSecureTextViewClass != 0 && fieldEditor.isKindOfClass(nsSecureTextViewClass)) {
 			long editorClass = OS.objc_getClass("SWTSecureEditorView");
 			OS.object_setClass(fieldEditor.id, editorClass);
+			/* Force TextKit 1 on the secure field editor too (see Shell.createHandle). */
+			new NSTextView(fieldEditor).layoutManager();
 		}
 	}
 	doubleClick = true;
@@ -2372,8 +2374,10 @@ boolean shouldChangeTextInRange_replacementString(long id, long sel, long affect
 	String newText = text;
 	if (hooks (SWT.Verify)) {
 		NSEvent currentEvent = display.application.currentEvent();
-		long type = currentEvent.type();
-		if (type != OS.NSKeyDown && type != OS.NSKeyUp) currentEvent = null;
+		if (currentEvent != null) {
+			long type = currentEvent.type();
+			if (type != OS.NSKeyDown && type != OS.NSKeyUp) currentEvent = null;
+		}
 		newText = verifyText(text, (int)range.location, (int)(range.location+range.length),  currentEvent);
 	}
 	if (newText == null) return false;

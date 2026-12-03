@@ -43,6 +43,7 @@ public class TableItem extends Item {
 	Table parent;
 	Font font;
 	Font[] cellFont;
+	Image[] cellImage;
 	String [] strings;
 	boolean cached, grayed, settingData;
 
@@ -188,18 +189,7 @@ Color _getForeground (int index) {
 Image _getImage(int index) {
 	int count = Math.max(1, parent.getColumnCount());
 	if (0 > index || index > count - 1) return null;
-
-	long[] surfaceHandle = new long[1];
-	int modelIndex = parent.columnCount == 0 ? Table.FIRST_COLUMN : parent.columns [index].modelIndex;
-	GTK.gtk_tree_model_get (parent.modelHandle, handle, modelIndex + Table.CELL_SURFACE, surfaceHandle, -1);
-	if (surfaceHandle[0] == 0) return null;
-
-	int imageIndex = parent.imageList.indexOf(surfaceHandle[0]);
-	if (imageIndex == -1) {
-		return null;
-	} else {
-		return parent.imageList.get(imageIndex);
-	}
+	return cellImage != null ? cellImage[index] : null;
 }
 
 String _getText (int index) {
@@ -236,6 +226,7 @@ void clear () {
 	cached = false;
 	font = null;
 	cellFont = null;
+	cellImage = null;
 	strings = null;
 }
 
@@ -312,8 +303,8 @@ Rectangle getBoundsinPixels () {
 	long parentHandle = parent.handle;
 	long column = GTK.gtk_tree_view_get_column (parentHandle, 0);
 	if (column == 0) return new Rectangle (0, 0, 0, 0);
-	long textRenderer = parent.getTextRenderer (column);
-	long pixbufRenderer = parent.getPixbufRenderer (column);
+	long textRenderer = CellRenderers.getTextRenderer (column);
+	long pixbufRenderer = CellRenderers.getPixbufRenderer (column);
 	if (textRenderer == 0 || pixbufRenderer == 0)  return new Rectangle (0, 0, 0, 0);
 
 	long path = GTK.gtk_tree_model_get_path (parent.modelHandle, handle);
@@ -603,7 +594,7 @@ public Rectangle getImageBounds (int index) {
 		column = GTK.gtk_tree_view_get_column (parentHandle, index);
 	}
 	if (column == 0) return new Rectangle (0, 0, 0, 0);
-	long pixbufRenderer = parent.getPixbufRenderer (column);
+	long pixbufRenderer = CellRenderers.getPixbufRenderer (column);
 	if (pixbufRenderer == 0)  return new Rectangle (0, 0, 0, 0);
 	GdkRectangle rect = new GdkRectangle ();
 	long path = GTK.gtk_tree_model_get_path (parent.modelHandle, handle);
@@ -630,7 +621,7 @@ public Rectangle getImageBounds (int index) {
 		 * position of the textRenderer, to ensure images/widgets/etc. aren't placed over the TableItem's
 		 * text.
 		 */
-		long textRenderer = parent.getTextRenderer (column);
+		long textRenderer = CellRenderers.getTextRenderer (column);
 		if (textRenderer == 0)  return new Rectangle (0, 0, 0, 0);
 		int [] xText = new int [1], wText = new int [1];
 		gtk_tree_view_column_cell_get_position (column, textRenderer, xText, wText);
@@ -743,8 +734,8 @@ public Rectangle getTextBounds (int index) {
 		column = GTK.gtk_tree_view_get_column (parentHandle, index);
 	}
 	if (column == 0) return new Rectangle (0, 0, 0, 0);
-	long textRenderer = parent.getTextRenderer (column);
-	long pixbufRenderer = parent.getPixbufRenderer (column);
+	long textRenderer = CellRenderers.getTextRenderer (column);
+	long pixbufRenderer = CellRenderers.getPixbufRenderer (column);
 	if (textRenderer == 0 || pixbufRenderer == 0)  return new Rectangle (0, 0, 0, 0);
 
 	long path = GTK.gtk_tree_model_get_path (parent.modelHandle, handle);
@@ -785,7 +776,7 @@ public Rectangle getTextBounds (int index) {
 	 */
 	Image image = _getImage(index);
 	int imageWidth = 0;
-	if (image != null) {
+	if (image != null && !image.isDisposed()) {
 		imageWidth = image.getBounds ().width;
 	}
 	if (x [0] < imageWidth) {
@@ -815,6 +806,7 @@ void releaseWidget () {
 	super.releaseWidget ();
 	font = null;
 	cellFont = null;
+	cellImage = null;
 	strings = null;
 }
 
@@ -889,8 +881,8 @@ public void setBackground (int index, Color color) {
 					column = GTK.gtk_tree_view_get_column (parentHandle, index);
 				}
 				if (column == 0) return;
-				long textRenderer = parent.getTextRenderer (column);
-				long imageRenderer = parent.getPixbufRenderer (column);
+				long textRenderer = CellRenderers.getTextRenderer (column);
+				long imageRenderer = CellRenderers.getPixbufRenderer (column);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, textRenderer, display.cellDataProc, parentHandle, 0);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, imageRenderer, display.cellDataProc, parentHandle, 0);
 			}
@@ -1011,8 +1003,8 @@ public void setFont (int index, Font font) {
 					column = GTK.gtk_tree_view_get_column (parentHandle, index);
 				}
 				if (column == 0) return;
-				long textRenderer = parent.getTextRenderer (column);
-				long imageRenderer = parent.getPixbufRenderer (column);
+				long textRenderer = CellRenderers.getTextRenderer (column);
+				long imageRenderer = CellRenderers.getPixbufRenderer (column);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, textRenderer, display.cellDataProc, parentHandle, 0);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, imageRenderer, display.cellDataProc, parentHandle, 0);
 			}
@@ -1096,8 +1088,8 @@ public void setForeground (int index, Color color){
 					column = GTK.gtk_tree_view_get_column (parentHandle, index);
 				}
 				if (column == 0) return;
-				long textRenderer = parent.getTextRenderer (column);
-				long imageRenderer = parent.getPixbufRenderer (column);
+				long textRenderer = CellRenderers.getTextRenderer (column);
+				long imageRenderer = CellRenderers.getPixbufRenderer (column);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, textRenderer, display.cellDataProc, parentHandle, 0);
 				GTK.gtk_tree_view_column_set_cell_data_func (column, imageRenderer, display.cellDataProc, parentHandle, 0);
 			}
@@ -1179,7 +1171,7 @@ public void setImage(int index, Image image) {
 
 	long parentHandle = parent.handle;
 	long column = GTK.gtk_tree_view_get_column (parentHandle, index);
-	long pixbufRenderer = parent.getPixbufRenderer (column);
+	long pixbufRenderer = CellRenderers.getPixbufRenderer (column);
 	int [] currentWidth = new int [1];
 	int [] currentHeight= new int [1];
 	GTK.gtk_cell_renderer_get_fixed_size (pixbufRenderer, currentWidth, currentHeight);
@@ -1215,6 +1207,10 @@ public void setImage(int index, Image image) {
 		OS.g_object_unref(pixbuf);
 	}
 	GTK.gtk_list_store_set (parent.modelHandle, handle, modelIndex + Table.CELL_SURFACE, surface, -1);
+	if (cellImage != null || image != null) {
+		if (cellImage == null) cellImage = new Image [count];
+		cellImage [index] = image;
+	}
 	cached = true;
 	/*
 	 * Bug 465056: single column Tables have a very small initial width.

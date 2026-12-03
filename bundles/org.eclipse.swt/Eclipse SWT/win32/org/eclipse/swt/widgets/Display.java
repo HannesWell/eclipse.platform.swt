@@ -132,14 +132,18 @@ public class Display extends Device implements Executor {
 	long windowProc;
 	int threadId;
 	TCHAR windowClass, windowShadowClass, windowOwnDCClass;
+	String windowShellNamePrefix;
+	int windowShellClassCount;
+	Deque<TCHAR> unregisteredWindowShellClasses = new ArrayDeque<> ();
 	static int WindowClassCount;
 	static final String WindowName = "SWT_Window"; //$NON-NLS-1$
 	static final String WindowShadowName = "SWT_WindowShadow"; //$NON-NLS-1$
 	static final String WindowOwnDCName = "SWT_WindowOwnDC"; //$NON-NLS-1$
+	static final String WindowShellName = "SWT_WindowShell"; //$NON-NLS-1$
 	EventTable eventTable, filterTable;
 	boolean useOwnDC;
 	boolean externalEventLoop; // events are dispatched outside SWT, e.g. TrackPopupMenu or DoDragDrop
-	private CoordinateSystemMapper coordinateSystemMapper;
+	private volatile CoordinateSystemMapper coordinateSystemMapper;
 	private boolean rescalingAtRuntime;
 
 	/* Widget Table */
@@ -509,14 +513,9 @@ public class Display extends Device implements Executor {
 	static Display Default;
 	static Display [] Displays = new Display [1];
 
-	/* Multiple Monitors */
-	Monitor[] monitors = null;
-	int monitorCount = 0;
-
 	/* Modality */
 	Shell [] modalShells;
 	Dialog modalDialog;
-	static boolean TrimEnabled = false;
 
 	/* Private SWT Window Messages */
 	static final int SWT_GETACCELCOUNT	= OS.WM_APP;
@@ -2246,6 +2245,33 @@ Monitor getMonitor (long hmonitor) {
 	return monitor;
 }
 
+private static final class MonitorCollector {
+	final Display display;
+	final ArrayList<Monitor> list = new ArrayList<> (4);
+
+	MonitorCollector (Display display) {
+		this.display = display;
+	}
+
+	@SuppressWarnings("unused")
+	long monitorEnumProc (long hmonitor, long hdc, long lprcMonitor, long dwData) {
+		list.add (display.getMonitor (hmonitor));
+		return 1;
+	}
+}
+
+private Monitor [] getMonitorsWithoutThreadCheck () {
+	// Keep enumeration local so non-UI post() calls do not race with UI thread getMonitors()
+	MonitorCollector collector = new MonitorCollector (this);
+	Callback callback = new Callback (collector, "monitorEnumProc", 4); //$NON-NLS-1$
+	try {
+		OS.EnumDisplayMonitors (0, null, callback.getAddress (), 0);
+	} finally {
+		callback.dispose ();
+	}
+	return collector.list.toArray (new Monitor [0]);
+}
+
 /**
  * Returns an array of monitors attached to the device.
  *
@@ -2255,15 +2281,7 @@ Monitor getMonitor (long hmonitor) {
  */
 public Monitor [] getMonitors () {
 	checkDevice ();
-	monitors = new Monitor [4];
-	Callback callback = new Callback (this, "monitorEnumProc", 4); //$NON-NLS-1$
-	OS.EnumDisplayMonitors (0, null, callback.getAddress (), 0);
-	callback.dispose ();
-	Monitor [] result = new Monitor [monitorCount];
-	System.arraycopy (monitors, 0, result, 0, monitorCount);
-	monitors = null;
-	monitorCount = 0;
-	return result;
+	return getMonitorsWithoutThreadCheck ();
 }
 
 long getMsgProc (long code, long wParam, long lParam) {
@@ -2762,6 +2780,20 @@ long hTabTheme (int dpi) {
 	return getOrCreateThemeData(dpi).hTabTheme();
 }
 
+private void updateControls(Consumer<Control> update) {
+	for (Shell shell : getShells()) {
+		shell.forEachInControlTree(update);
+	}
+	redrawShells();
+}
+
+private void redrawShells() {
+	int flags = OS.RDW_INVALIDATE | OS.RDW_ERASE | OS.RDW_FRAME | OS.RDW_ALLCHILDREN;
+	for (Shell shell : getShells()) {
+		OS.RedrawWindow(shell.handle, null, 0, flags);
+	}
+}
+
 void resetThemes() {
 	for (ThemeData themeData : themeDataMap.values()) {
 		themeData.reset();
@@ -2853,6 +2885,7 @@ protected void init () {
 	windowClass = new TCHAR (WindowName + WindowClassCount, true);
 	windowShadowClass = new TCHAR (WindowShadowName + WindowClassCount, true);
 	windowOwnDCClass = new TCHAR (WindowOwnDCName + WindowClassCount, true);
+	windowShellNamePrefix = WindowShellName + WindowClassCount + "_"; //$NON-NLS-1$
 	WindowClassCount++;
 
 	/* Register the SWT window class */
@@ -3433,16 +3466,6 @@ String getSharedData(int pid, int  handle) {
 	return result;
 }
 
-long monitorEnumProc (long hmonitor, long hdc, long lprcMonitor, long dwData) {
-	if (monitorCount >= monitors.length) {
-		Monitor[] newMonitors = new Monitor [monitors.length + 4];
-		System.arraycopy (monitors, 0, newMonitors, 0, monitors.length);
-		monitors = newMonitors;
-	}
-	monitors [monitorCount++] = getMonitor (hmonitor);
-	return 1;
-}
-
 long msgFilterProc (long code, long wParam, long lParam) {
 	switch ((int)code) {
 		case OS.MSGF_COMMCTRL_BEGINDRAG: {
@@ -3638,13 +3661,17 @@ public boolean post (Event event) {
 				MOUSEINPUT inputs = new MOUSEINPUT ();
 				if (type == SWT.MouseMove){
 					inputs.dwFlags = OS.MOUSEEVENTF_MOVE | OS.MOUSEEVENTF_ABSOLUTE | OS.MOUSEEVENTF_VIRTUALDESK;
-					int x = OS.GetSystemMetrics (OS.SM_XVIRTUALSCREEN);
-					int y = OS.GetSystemMetrics (OS.SM_YVIRTUALSCREEN);
-					int width = OS.GetSystemMetrics (OS.SM_CXVIRTUALSCREEN);
-					int height = OS.GetSystemMetrics (OS.SM_CYVIRTUALSCREEN);
-					Point loc = translateToDisplayCoordinates(event.getLocation());
-					inputs.dx = ((loc.x - x) * 65535 + width - 2) / (width - 1);
-					inputs.dy = ((loc.y - y) * 65535 + height - 2) / (height - 1);
+					// Match UI thread DPI awareness so virtual screen metrics and monitor bounds agree
+					Win32DPIUtils.runWithProperDPIAwareness(this, () -> {
+						int x = OS.GetSystemMetrics (OS.SM_XVIRTUALSCREEN);
+						int y = OS.GetSystemMetrics (OS.SM_YVIRTUALSCREEN);
+						int width = OS.GetSystemMetrics (OS.SM_CXVIRTUALSCREEN);
+						int height = OS.GetSystemMetrics (OS.SM_CYVIRTUALSCREEN);
+						Point loc = translateToDisplayCoordinates(event.getLocation());
+						inputs.dx = ((loc.x - x) * 65535 + width - 2) / (width - 1);
+						inputs.dy = ((loc.y - y) * 65535 + height - 2) / (height - 1);
+						return null;
+					});
 				} else {
 					if (type == SWT.MouseWheel) {
 						inputs.dwFlags = OS.MOUSEEVENTF_WHEEL;
@@ -3850,6 +3877,25 @@ protected void release () {
 	}
 }
 
+// The taskbar shows the class icon whenever the UI thread does not answer its request for the window icon in time
+TCHAR registerWindowShellClass (TCHAR templateClass) {
+	WNDCLASS lpWndClass = new WNDCLASS ();
+	if (!OS.GetClassInfo (OS.GetModuleHandle (null), templateClass, lpWndClass)) return null;
+	TCHAR className = unregisteredWindowShellClasses.poll ();
+	if (className == null) {
+		className = new TCHAR (windowShellNamePrefix + windowShellClassCount++, true);
+	}
+	if (OS.RegisterClass (className, lpWndClass) == 0) return null;
+	return className;
+}
+
+void unregisterWindowShellClass (TCHAR className) {
+	// Reusing the names bounds the class name atoms of an application that opens many shells
+	if (OS.UnregisterClass (className, OS.GetModuleHandle (null))) {
+		unregisteredWindowShellClasses.push (className);
+	}
+}
+
 void releaseDisplay () {
 	if (embeddedHwnd != 0) {
 		OS.PostMessage (embeddedHwnd, SWT_DESTROY, 0, 0);
@@ -3959,7 +4005,6 @@ void releaseDisplay () {
 	eventTable = filterTable = null;
 	items = null;
 	clickRect = null;
-	monitors = null;
 	touchSources = null;
 
 	/* Release handles */
@@ -4500,9 +4545,11 @@ public void setData (String key, Object value) {
 			externalEventLoop = _toBoolean (value);
 			return;
 		case USE_DARKMODE_EXPLORER_THEME_KEY:
-			useDarkModeExplorerTheme = _toBoolean (value) &&
+			boolean useDarkMode = _toBoolean (value) &&
 				!disableCustomThemeTweaks &&
 				OS.IsDarkModeAvailable ();
+			if (useDarkMode == useDarkModeExplorerTheme) return;
+			useDarkModeExplorerTheme = useDarkMode;
 
 			/* Modify the per-application flag. Note that as of Windows 2004,
 			 * APIs are still undocumented, and two more steps are needed to
@@ -4525,6 +4572,8 @@ public void setData (String key, Object value) {
 			} else {
 				OS.SetPreferredAppMode(PreferredAppMode_Default);
 			}
+			resetThemes();
+			updateControls(Control::updateDarkSystemTheme);
 			return;
 		case USE_SHELL_TITLE_COLORING:
 			useShellTitleColoring = !disableCustomThemeTweaks && _toBoolean(value);
@@ -5412,7 +5461,7 @@ private boolean initializeAutoscaling(boolean useMonitorSpecificScaling) {
 	}
 	rescalingAtRuntime = useMonitorSpecificScaling && Win32DPIUtils.hasProperDpiAwarenessForMonitorSpecificScaling();
 	DPIUtil.setMonitorSpecificScaling(rescalingAtRuntime);
-	coordinateSystemMapper = rescalingAtRuntime ? new MultiZoomCoordinateSystemMapper(this, this::getMonitors) : new SingleZoomCoordinateSystemMapper(this);
+	coordinateSystemMapper = rescalingAtRuntime ? new MultiZoomCoordinateSystemMapper(this, this::getMonitorsWithoutThreadCheck) : new SingleZoomCoordinateSystemMapper(this);
 	// dispose an existing font registry for the default display
 	SWTFontProvider.disposeFontRegistry(this);
 	return successfullySetDpiAwareness;

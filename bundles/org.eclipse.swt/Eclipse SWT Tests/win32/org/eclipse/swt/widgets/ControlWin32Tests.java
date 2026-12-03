@@ -14,8 +14,7 @@
 package org.eclipse.swt.widgets;
 
 import static org.eclipse.swt.internal.DPIUtil.setMonitorSpecificScaling;
-import static org.junit.Assert.*;
-import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.*;
 
 import org.eclipse.swt.*;
 import org.eclipse.swt.graphics.*;
@@ -40,11 +39,10 @@ class ControlWin32Tests {
 		setMonitorSpecificScaling(true);
 		Display display = Display.getDefault();
 
-		assertTrue("Autoscale property is not set to true", display.isRescalingAtRuntime());
+		assertTrue(display.isRescalingAtRuntime(), "Autoscale property is not set to true");
 		int scalingFactor = 2;
 		FontComparison fontComparison = updateFont(scalingFactor);
-		assertEquals("Font height in pixels is not adjusted according to the scale factor",
-				fontComparison.originalFontHeight * scalingFactor, fontComparison.currentFontHeight);
+		assertEquals(fontComparison.originalFontHeight * scalingFactor, fontComparison.currentFontHeight, "Font height in pixels is not adjusted according to the scale factor");
 	}
 
 	@Test
@@ -63,11 +61,10 @@ class ControlWin32Tests {
 		setMonitorSpecificScaling(false);
 		Display display = Display.getDefault();
 
-		assertFalse("Autoscale property is not set to false", display.isRescalingAtRuntime());
+		assertFalse(display.isRescalingAtRuntime(), "Autoscale property is not set to false");
 		int scalingFactor = 2;
 		FontComparison fontComparison = updateFont(scalingFactor);
-		assertEquals("Font height in pixels is different when setting the same font again",
-				fontComparison.originalFontHeight, fontComparison.currentFontHeight);
+		assertEquals(fontComparison.originalFontHeight, fontComparison.currentFontHeight, "Font height in pixels is different when setting the same font again");
 	}
 
 	@Test
@@ -78,11 +75,10 @@ class ControlWin32Tests {
 		try {
 			Display display = Display.getDefault();
 
-			assertFalse("Autoscale property is not set to false", display.isRescalingAtRuntime());
+			assertFalse(display.isRescalingAtRuntime(), "Autoscale property is not set to false");
 			int scalingFactor = 2;
 			FontComparison fontComparison = updateFont(scalingFactor);
-			assertEquals("Font height in pixels is different when setting the same font again",
-					fontComparison.originalFontHeight, fontComparison.currentFontHeight);
+			assertEquals(fontComparison.originalFontHeight, fontComparison.currentFontHeight, "Font height in pixels is different when setting the same font again");
 		} finally {
 			if (originalValue != null) {
 				System.setProperty("swt.fontRegistry", originalValue);
@@ -103,12 +99,10 @@ class ControlWin32Tests {
 		DPITestUtil.changeDPIZoom(shell, 175);
 
 		button.setBounds(new Rectangle(0, 47, 200, 47));
-		assertEquals("Control::setBounds(Rectangle) doesn't scale up correctly",
-				new Rectangle(0, 82, 350, 83), button.getBoundsInPixels());
+		assertEquals(new Rectangle(0, 82, 350, 83), button.getBoundsInPixels(), "Control::setBounds(Rectangle) doesn't scale up correctly");
 
 		button.setBounds(0, 47, 200, 47);
-		assertEquals("Control::setBounds(int, int, int, int) doesn't scale up correctly",
-				new Rectangle(0, 82, 350, 83), button.getBoundsInPixels());
+		assertEquals(new Rectangle(0, 82, 350, 83), button.getBoundsInPixels(), "Control::setBounds(int, int, int, int) doesn't scale up correctly");
 	}
 
 	@ParameterizedTest
@@ -150,10 +144,51 @@ class ControlWin32Tests {
 		FontData currentFontData = newFont.getFontData()[0];
 		int heightInPixels = fontData.data.lfHeight;
 		int currentHeightInPixels = currentFontData.data.lfHeight;
-		assertEquals("Font height in points is different on different zoom levels", fontData.getHeight(),
-				currentFontData.getHeight());
+		assertEquals(fontData.getHeight(), currentFontData.getHeight(), "Font height in points is different on different zoom levels");
 
 		return new FontComparison(heightInPixels, currentHeightInPixels);
+	}
+
+	/**
+	 * The previous sizes in pixels (e.g. 33 px are 26.4 points at 125%) are not a
+	 * whole number of points and must not leak into the new size, neither in width
+	 * nor in height.
+	 */
+	@ParameterizedTest
+	@CsvSource({ "125, 33, 32, 32, 43, 40, 54", "175, 30, 31, 43, 37, 75, 65" })
+	void testSetSizeIndependentOfPreviousSize(int zoom, int previousWidthInPixels, int previousHeightInPixels,
+			int width, int height, int widthInPixels, int heightInPixels) {
+		setMonitorSpecificScaling(true);
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		Button button = new Button(shell, SWT.PUSH);
+		DPITestUtil.changeDPIZoom(shell, zoom);
+		shell.setSize(300, 200);
+
+		button.setSizeInPixels(previousWidthInPixels, previousHeightInPixels);
+		button.setSize(width, height);
+
+		assertEquals(new Point(widthInPixels, heightInPixels), button.getSizeInPixels());
+		assertEquals(new Point(width, height), button.getSize());
+	}
+
+	/**
+	 * At 200%, a previous size of 39 pixels (20 points are 40) must not leak into
+	 * the new size.
+	 */
+	@Test
+	void testSetSizeIndependentOfOddPreviousPixelSize() {
+		setMonitorSpecificScaling(true);
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		Button button = new Button(shell, SWT.PUSH);
+		DPITestUtil.changeDPIZoom(shell, 200);
+		shell.setSize(300, 200);
+
+		button.setSizeInPixels(39, 39);
+		button.setSize(20, 20);
+
+		assertEquals(new Point(40, 40), button.getSizeInPixels());
 	}
 
 	/**
@@ -271,6 +306,62 @@ class ControlWin32Tests {
 
 		child.setSize(childBounds.width, childBounds.height);
 		assertChildFitsIntoParent(parent, child);
+	}
+
+	@Test
+	void testFitChildIntoParent_sizeRoundedIndependentlyOfLocation() {
+		setMonitorSpecificScaling(true);
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		Composite parent = new Composite(shell, SWT.NONE);
+		DPITestUtil.changeDPIZoom(shell, 125);
+		// pixel values at 125%: (0, 0, 5, 5)
+		parent.setBounds(0, 0, 4, 4);
+		Button child = new Button(parent, SWT.PUSH);
+		// pixel values at 125%: (2.5, 2.5, 3.75, 3.75) --> rounded independently to (3, 3, 4, 4), overflowing by 2 pixels
+		child.setLocation(2, 2);
+		child.setSize(3, 3);
+
+		assertChildFitsIntoParent(parent, child);
+	}
+
+	// An overflow of 3 px at 175% is only 1.14 points and thus rounding noise
+	@Test
+	void testFitChildIntoParent_overflowOfThreePixelsAt175Percent() {
+		setMonitorSpecificScaling(true);
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		Composite parent = new Composite(shell, SWT.NONE);
+		DPITestUtil.changeDPIZoom(shell, 175);
+		shell.setSize(300, 200);
+		// pixel values at 175%: (0, 0, 5, 5)
+		parent.setBounds(0, 0, 3, 3);
+		Button child = new Button(parent, SWT.PUSH);
+
+		// pixel values at 175%: (3.5, 3.5, 3.5, 3.5) --> rounded independently to (4, 4, 4, 4), overflowing by 3 pixels
+		child.setLocation(2, 2);
+		child.setSize(2, 2);
+		assertChildFitsIntoParent(parent, child);
+	}
+
+	// A two point overflow at 125% (parent 102 points are 128 pixels, child 104 points are 130 pixels)
+	// must not be mistaken for rounding noise
+	@Test
+	void testFitChildIntoParent_twoPointOverflowNotShrunk() {
+		setMonitorSpecificScaling(true);
+		Display display = Display.getDefault();
+		Shell shell = new Shell(display);
+		Composite parent = new Composite(shell, SWT.NONE);
+		DPITestUtil.changeDPIZoom(shell, 125);
+		shell.setSize(300, 200);
+		parent.setBounds(0, 0, 102, 102);
+		Button child = new Button(parent, SWT.PUSH);
+
+		child.setBounds(0, 0, 104, 104);
+		assertEquals(new Point(104, 104), child.getSize());
+
+		child.setSize(104, 104);
+		assertEquals(new Point(104, 104), child.getSize());
 	}
 
 	// Ensure that the fitting logic does only apply at off-by-one calculation results

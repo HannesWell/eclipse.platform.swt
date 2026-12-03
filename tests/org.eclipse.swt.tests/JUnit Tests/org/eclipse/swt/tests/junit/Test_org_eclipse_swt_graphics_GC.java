@@ -26,10 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -59,6 +63,7 @@ import org.eclipse.swt.widgets.Shell;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -71,6 +76,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 public class Test_org_eclipse_swt_graphics_GC {
 
 private static final int IMAGE_SIZE = 200;
+
+@TempDir
+static Path tempFolder;
 
 @BeforeEach
 public void setUp() {
@@ -241,7 +249,8 @@ public void test_copyAreaLorg_eclipse_swt_graphics_ImageII() {
 }
 
 private int scaleWithDeviceZoom(int value) {
-	return value * DPIUtil.getDeviceZoom() / 100;
+	// round like SWT does, truncating misses the pixel at fractional zoom
+	return pointToPixel(value, DPIUtil.getDeviceZoom());
 }
 
 @Test
@@ -290,7 +299,8 @@ public void test_drawImage_nonAutoScalableGC_bug_2504() throws InterruptedExcept
     gcCopy.copyArea(target, 0, 0);
     gcCopy.dispose();
 
-    ImageData data = target.getImageData();
+    // the canvas is not auto-scaled, so its pixels map 1:1 to the copy at device zoom
+    ImageData data = target.getImageData(DPIUtil.getDeviceZoom());
 
     int bottomRightX = canvasWidth - 1;
     int bottomRightY = canvasHeight - 1;
@@ -695,6 +705,44 @@ public void test_fillGradientRectangleIIIIZ() {
 }
 
 @Test
+public void test_fillGradientRectangle_doesNotChangeLaterDrawing() {
+	int deviceZoom = DPIUtil.getDeviceZoom();
+	// the gradient scales the surface to the device zoom, which a 1:1 image does not have
+	DPIUtil.setDeviceZoom(200);
+	try {
+		ImageData gradientFirst = drawGradientAndRectangle(true);
+		ImageData rectangleFirst = drawGradientAndRectangle(false);
+		assertArrayEquals(rectangleFirst.data, gradientFirst.data,
+				"drawing after fillGradientRectangle must land where it lands before it");
+	} finally {
+		DPIUtil.setDeviceZoom(deviceZoom);
+	}
+}
+
+private ImageData drawGradientAndRectangle(boolean gradientFirst) {
+	Image image = new Image(display, 40, 40);
+	try {
+		if (gradientFirst) drawGradient(image);
+		GC rectangleGC = new GC(image);
+		rectangleGC.setBackground(display.getSystemColor(SWT.COLOR_RED));
+		rectangleGC.fillRectangle(10, 10, 5, 5);
+		rectangleGC.dispose();
+		if (!gradientFirst) drawGradient(image);
+		return image.getImageData(100);
+	} finally {
+		image.dispose();
+	}
+}
+
+private void drawGradient(Image image) {
+	GC gradientGC = new GC(image);
+	gradientGC.setForeground(display.getSystemColor(SWT.COLOR_BLUE));
+	gradientGC.setBackground(display.getSystemColor(SWT.COLOR_GREEN));
+	gradientGC.fillGradientRectangle(0, 0, 2, 2, false);
+	gradientGC.dispose();
+}
+
+@Test
 public void test_fillOvalIIII() {
 	gc.fillOval(10, 0, 20, 30);
 	gc.fillOval(-1, -1, -1, -1);
@@ -868,6 +916,107 @@ public void test_setClippingLorg_eclipse_swt_graphics_Rectangle() {
 		() -> assertEquals(5, rect.y),
 		() -> assertEquals(10,rect.width),
 		() -> assertEquals(20,rect.height));
+}
+
+@Test
+public void test_getClipping_withTransform() {
+	Transform transform = new Transform(display);
+	try {
+		transform.translate(-300, -300);
+		gc.setTransform(transform);
+		Rectangle withoutClipping = gc.getClipping();
+
+		gc.setClipping(300, 300, 40, 40);
+		Rectangle translateThenClip = gc.getClipping();
+
+		gc.setTransform(null);
+		gc.setClipping(10, 10, 40, 40);
+		gc.setTransform(transform);
+		Rectangle clipThenTranslate = gc.getClipping();
+
+		assertAll(
+			() -> assertEquals(new Rectangle(300, 300, IMAGE_SIZE, IMAGE_SIZE), withoutClipping, "translate without clipping"),
+			() -> assertEquals(new Rectangle(300, 300, 40, 40), translateThenClip, "translate then clip"),
+			() -> assertEquals(new Rectangle(310, 310, 40, 40), clipThenTranslate, "clip then translate"));
+	} finally {
+		transform.dispose();
+	}
+}
+
+@Test
+public void test_getClipping_withScale() {
+	Transform transform = new Transform(display, 2, 0, 0, 2, 0, 0);
+	try {
+		gc.setTransform(transform);
+		assertEquals(new Rectangle(0, 0, IMAGE_SIZE / 2, IMAGE_SIZE / 2), gc.getClipping());
+	} finally {
+		transform.dispose();
+	}
+}
+
+private static void assumeGtk() {
+	assumeTrue(SwtTestUtil.isGTK, "cocoa and win32 compute the visible bounds under a transform differently");
+}
+
+@Test
+public void test_getClipping_withFractionalTranslationRoundsOutwards() {
+	assumeGtk();
+	setTransform(gc, 1, 0, 0, 1, 0.75f, 0.75f);
+	// The device area maps to -0.75..199.25 in user space
+	assertEquals(new Rectangle(-1, -1, IMAGE_SIZE + 1, IMAGE_SIZE + 1), gc.getClipping());
+}
+
+private static void setTransform(GC target, float m11, float m12, float m21, float m22, float dx, float dy) {
+	Transform transform = new Transform(target.getDevice(), m11, m12, m21, m22, dx, dy);
+	target.setTransform(transform);
+	transform.dispose();
+}
+
+@Test
+public void test_getClipping_roundTripUnderScale() {
+	assumeGtk();
+	setTransform(gc, 0.5f, 0, 0, 0.5f, 0, 0);
+	gc.setClipping(10, 10, 5, 5);
+	assertEquals(new Rectangle(10, 10, 5, 5), gc.getClipping());
+}
+
+@Test
+public void test_getClipping_afterTransformChange() {
+	assumeGtk();
+	setTransform(gc, 1, 0, 0, 1, 10, 10);
+	gc.setClipping(0, 0, 20, 20);
+	setTransform(gc, 1, 0, 0, 1, -5, -5);
+	Rectangle otherTransform = gc.getClipping();
+	gc.setTransform(null);
+	Rectangle noTransform = gc.getClipping();
+	assertAll(
+		() -> assertEquals(new Rectangle(15, 15, 20, 20), otherTransform, "clipping set under another transform"),
+		() -> assertEquals(new Rectangle(10, 10, 20, 20), noTransform, "clipping set under a transform that was removed"));
+}
+
+@Test
+public void test_getClipping_withMirroredRegion() {
+	assumeGtk();
+	setTransform(gc, -1, 0, 0, 1, IMAGE_SIZE, 0);
+	Region region = new Region(display);
+	try {
+		region.add(10, 10, 10, 10);
+		region.add(50, 30, 10, 10);
+		// maps outside the image
+		region.add(-100, 10, 10, 10);
+		gc.setClipping(region);
+	} finally {
+		region.dispose();
+	}
+	assertEquals(new Rectangle(10, 10, 50, 30), gc.getClipping());
+}
+
+@Test
+public void test_getClipping_withSingularTransform() {
+	assumeGtk();
+	setTransform(gc, 0, 0, 0, 1, 0, 0);
+	Rectangle clipping = gc.getClipping();
+	assertTrue(clipping.isEmpty(), "singular transform " + clipping);
 }
 
 @Test
@@ -1206,6 +1355,65 @@ RGB getRealRGB(Color color) {
 	colorImage.dispose();
 	int pixel = imageData.getPixel(0, 0);
 	return palette.getRGB(pixel);
+}
+
+/**
+ * Drawing reads the image dimensions from the image itself. Obtaining them through
+ * ImageData used to decode the file again on every draw at a device zoom other than 100.
+ */
+@Test
+public void test_drawImage_doesNotReReadImageFileAtNonDefaultZoom() throws IOException {
+	Path file = tempFolder.resolve("volatile-collapseall.png");
+	Files.copy(SwtTestUtil.getPath("collapseall.png", tempFolder), file);
+	int previousDeviceZoom = DPIUtil.getDeviceZoom();
+	Image fileImage = null;
+	try {
+		DPIUtil.setDeviceZoom(200);
+		gc.dispose();
+		gc = new GC(image);
+		fileImage = new Image(display, file.toString());
+		ImageData beforeDelete = drawToFreshTarget(fileImage);
+		assertFalse(Arrays.equals(blankTargetData(), beforeDelete.data), "the reference draw produced no pixels");
+
+		Files.delete(file);
+
+		ImageData afterDelete = drawToFreshTarget(fileImage);
+		ImageDataTestHelper.assertImageDataEqual(beforeDelete, afterDelete, beforeDelete);
+		gc.drawImage(fileImage, 0, 0);
+	} finally {
+		try {
+			// Windows GCs retain image operations and copy live sources when they are disposed.
+			gc.dispose();
+			if (fileImage != null) {
+				fileImage.dispose();
+			}
+		} finally {
+			DPIUtil.setDeviceZoom(previousDeviceZoom);
+			Files.deleteIfExists(file);
+		}
+	}
+}
+
+private byte[] blankTargetData() {
+	Image target = new Image(display, IMAGE_SIZE, IMAGE_SIZE);
+	try {
+		return target.getImageData().data;
+	} finally {
+		target.dispose();
+	}
+}
+
+private ImageData drawToFreshTarget(Image source) {
+	Rectangle bounds = source.getBounds();
+	Image target = new Image(display, IMAGE_SIZE, IMAGE_SIZE);
+	GC targetGc = new GC(target);
+	try {
+		targetGc.drawImage(source, 0, 0, bounds.width, bounds.height, 0, 0, bounds.width * 2, bounds.height * 2);
+		return target.getImageData();
+	} finally {
+		targetGc.dispose();
+		target.dispose();
+	}
 }
 
 private void executeWithNonDefaultDeviceZoom(Runnable executable) {

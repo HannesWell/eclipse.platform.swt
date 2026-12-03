@@ -68,6 +68,7 @@ protected void setupBase(TestInfo testInfo) {
 @BeforeEach
 public void setUp() {
 	shell = new Shell();
+	shell.setSize(300, 200);
 }
 
 @RegisterExtension
@@ -219,7 +220,6 @@ protected void hookExpectedEvents(Widget w, String[] types, final java.util.List
 				else if(e.type == SWT.Selection)
 					temp += ":"+ConsistencyUtility.getSelectionType(e.detail);
 				events.add(temp);
-				System.out.println(temp + e.widget);
 			});
 }
 

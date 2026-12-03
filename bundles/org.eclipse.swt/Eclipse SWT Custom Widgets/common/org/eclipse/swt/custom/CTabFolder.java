@@ -13,6 +13,8 @@
  *******************************************************************************/
 package org.eclipse.swt.custom;
 
+import java.util.Arrays;
+
 import org.eclipse.swt.*;
 import org.eclipse.swt.accessibility.*;
 import org.eclipse.swt.events.*;
@@ -175,6 +177,7 @@ public class CTabFolder extends Composite {
 	Listener tabControlZoomListener;
 	boolean ignoreTraverse;
 	boolean useDefaultRenderer;
+	boolean paintedBackgroundsPending;
 
 	/* External Listener management */
 	CTabFolder2Listener[] folderListeners = new CTabFolder2Listener[0];
@@ -249,6 +252,9 @@ public class CTabFolder extends Composite {
 	// on Resize
 	Point oldSize;
 	Font oldFont;
+
+	// client area as of the last Resize event
+	private Rectangle lastClientArea;
 
 	// internal constants
 	static final int DEFAULT_WIDTH = 64;
@@ -536,7 +542,6 @@ Rectangle[] computeControlBounds (Point size, boolean[][] position) {
 	int x = borderLeft + SPACING;
 	int rightWidth = 0;
 	int allWidth = 0;
-	boolean spacingRight = false;
 	for (int i = 0; i < controls.length; i++) {
 		Point ctrlSize = tabControlSize[i] = !controls[i].isDisposed() && controls[i].getVisible() ? controls[i].computeSize(SWT.DEFAULT, SWT.DEFAULT) : new Point(0,0);
 		int alignment = controlAlignments[i];
@@ -548,9 +553,6 @@ Rectangle[] computeControlBounds (Point size, boolean[][] position) {
 			x += ctrlSize.x;
 			leftWidth += ctrlSize.x;
 		} else {
-			if ((alignment & SWT.WRAP) == 0 && ctrlSize.x > 0) {
-				spacingRight = true;
-			}
 			if ((alignment & (SWT.FILL | SWT.WRAP)) == 0) {
 				rightWidth += ctrlSize.x;
 			}
@@ -565,10 +567,10 @@ Rectangle[] computeControlBounds (Point size, boolean[][] position) {
 	}
 
 	int maxWidth = size.x - borderLeft - leftWidth - borderRight;
-	int availableWidth = Math.max(0, maxWidth - itemWidth - rightWidth);
-	if (spacingRight) availableWidth -= SPACING * 2;
+	int spacing = allWidth > 0 ? SPACING * 2 : 0;
+	int availableWidth = Math.max(0, maxWidth - itemWidth - rightWidth) - spacing;
 	x =  size.x  - borderRight - SPACING;
-	if (itemWidth + allWidth <= maxWidth) {
+	if (itemWidth + allWidth + spacing <= maxWidth) {
 		//Everything fits
 		for (int i = 0; i < controls.length; i++) {
 			int alignment = controlAlignments[i];
@@ -2147,14 +2149,32 @@ void onPaint(Event event) {
 	gc.setFont(gcFont);
 	gc.setForeground(gcForeground);
 	gc.setBackground(gcBackground);
+
+	if (!useDefaultRenderer && !paintedBackgroundsPending && controls != null) {
+		Rectangle damage = event.getBounds();
+		for (Control control : controls) {
+			// a custom renderer can change its colors with only a redraw
+			if (!control.isDisposed() && damage.intersects(control.getBounds())) {
+				paintedBackgroundsPending = true;
+				getDisplay().asyncExec(this::updatePaintedBackgrounds);
+				break;
+			}
+		}
+	}
 }
 
 void onResize(Event event) {
 	if (inDispose) return;
+	// tab controls' resizes come here too, but folder listeners never see them
+	boolean folderResized = event.widget == this;
+	// a pending update that updateItems() runs must compare with the new size
+	if (folderResized && updateFlags != 0) lastClientArea = getClientArea();
 	if (ignoreResize) return;
 	if (updateItems()) {
 		redrawTabs();
 	}
+	// the new item layout can wrap the top right control differently
+	if (folderResized) lastClientArea = getClientArea();
 	Point size = getSize();
 	if (oldSize == null) {
 		redraw();
@@ -2379,9 +2399,16 @@ public void reskin(int flags) {
 	}
 }
 
+/**
+ * Sets the background color of the unselected tabs, clearing any background
+ * gradient set by {@link #setBackground(Color[], int[], boolean)}.
+ */
 @Override
 public void setBackground (Color color) {
 	super.setBackground(color);
+	gradientColors = null;
+	gradientPercents = null;
+	gradientVertical = false;
 	updateBkImages(true);
 	redraw();
 }
@@ -2466,25 +2493,8 @@ public void setBackground(Color[] colors, int[] percents, boolean vertical) {
 	}
 
 	// Are these settings the same as before?
-	if ((gradientColors != null) && (colors != null) &&
-		(gradientColors.length == colors.length)) {
-		boolean same = false;
-		for (int i = 0; i < gradientColors.length; i++) {
-			if (gradientColors[i] == null) {
-			same = colors[i] == null;
-			} else {
-			same = gradientColors[i].equals(colors[i]);
-			}
-			if (!same) break;
-		}
-		if (same) {
-			for (int i = 0; i < gradientPercents.length; i++) {
-			same = gradientPercents[i] == percents[i];
-			if (!same) break;
-			}
-		}
-		if (same && this.gradientVertical == vertical) return;
-	}
+	if (colors != null && Arrays.equals(gradientColors, colors) && Arrays.equals(gradientPercents, percents)
+			&& gradientVertical == vertical) return;
 	// Store the new settings
 	if (colors == null) {
 		gradientColors = null;
@@ -2492,16 +2502,11 @@ public void setBackground(Color[] colors, int[] percents, boolean vertical) {
 		gradientVertical = false;
 		setBackground((Color)null);
 	} else {
-		gradientColors = new Color[colors.length];
-		for (int i = 0; i < colors.length; ++i) {
-			gradientColors[i] = colors[i];
-		}
-		gradientPercents = new int[percents.length];
-		for (int i = 0; i < percents.length; ++i) {
-			gradientPercents[i] = percents[i];
-		}
+		gradientColors = colors.clone();
+		gradientPercents = percents.clone();
 		gradientVertical = vertical;
-		setBackground(gradientColors[gradientColors.length-1]);
+		super.setBackground(gradientColors[gradientColors.length-1]);
+		updateBkImages(true);
 	}
 
 	// Refresh with the new settings
@@ -2956,6 +2961,8 @@ boolean setItemSize(GC gc) {
 		showChevron = chevronVisible && items.length > 1;
 		if (showChevron) {
 			chevron.setVisible(true);
+			// measured below, and the chevron without its image is narrower
+			updateChevronImage(false);
 		}
 		if (selectedIndex != -1) {
 			CTabItem tab = items[selectedIndex];
@@ -2996,6 +3003,7 @@ boolean setItemSize(GC gc) {
 		// full compression required and a chevron
 		showChevron = chevronVisible && items.length > 1;
 		if (showChevron) {
+			updateChevronImage(false);
 			tabAreaWidth -= chevron.computeSize(SWT.DEFAULT, SWT.DEFAULT).x;
 			chevron.setVisible(true);
 		}
@@ -3260,6 +3268,8 @@ public void setRenderer(CTabFolderRenderer renderer) {
 	if (useDefaultRenderer) renderer = new CTabFolderRenderer(this);
 	this.renderer = renderer;
 	updateFolder(REDRAW);
+	// the renderer decides what the top right controls get as background
+	updateBkImages(true);
 }
 /**
  * Set the selection to the tab at the specified item.
@@ -3456,25 +3466,10 @@ public void setSelectionBackground(Color[] colors, int[] percents, boolean verti
 
 	// Are these settings the same as before?
 	if (selectionBgImage == null) {
-		if ((selectionGradientColors != null) && (colors != null) &&
-			(selectionGradientColors.length == colorsLength)) {
-			boolean same = false;
-			for (int i = 0; i < selectionGradientColors.length; i++) {
-				if (selectionGradientColors[i] == null) {
-					same = colors[i] == null;
-				} else {
-					same = selectionGradientColors[i].equals(colors[i]);
-				}
-				if (!same) break;
-			}
-			if (same) {
-				for (int i = 0; i < selectionGradientPercents.length; i++) {
-					same = selectionGradientPercents[i] == percents[i];
-					if (!same) break;
-				}
-			}
-			if (same && this.selectionGradientVertical == vertical) return;
-		}
+		if (selectionGradientColors != null && colors != null
+				&& Arrays.equals(selectionGradientColors, 0, selectionGradientColors.length, colors, 0, colorsLength)
+				&& Arrays.equals(selectionGradientPercents, percents)
+				&& selectionGradientVertical == vertical) return;
 	} else {
 		selectionBgImage = null;
 	}
@@ -3485,14 +3480,8 @@ public void setSelectionBackground(Color[] colors, int[] percents, boolean verti
 		selectionGradientVertical = false;
 		setSelectionBackground((Color)null);
 	} else {
-		selectionGradientColors = new Color[colorsLength];
-		for (int i = 0; i < colorsLength; ++i) {
-			selectionGradientColors[i] = colors[i];
-		}
-		selectionGradientPercents = new int[percents.length];
-		for (int i = 0; i < percents.length; ++i) {
-			selectionGradientPercents[i] = percents[i];
-		}
+		selectionGradientColors = Arrays.copyOf(colors, colorsLength);
+		selectionGradientPercents = percents.clone();
 		selectionGradientVertical = vertical;
 		setSelectionBackground(selectionGradientColors[selectionGradientColors.length-1]);
 	}
@@ -3997,8 +3986,9 @@ boolean updateItems (int showIndex) {
 	}
 
 	boolean oldShowChevron = showChevron;
-	boolean changed = setItemSize(gc);
+	// creates the min/max tool bar that setItemSize has to leave room for
 	updateButtons();
+	boolean changed = setItemSize(gc);
 	boolean chevronChanged = showChevron != oldShowChevron;
 	if (chevronChanged) {
 		if (updateTabHeight(false)) {
@@ -4059,7 +4049,8 @@ void runUpdate() {
 	if (updateFlags == 0) return;
 	int flags = updateFlags;
 	updateFlags = 0;
-	Rectangle rectBefore = getClientArea();
+	// setters may already have changed the client area, so compare with what listeners last saw
+	Rectangle rectBefore = lastClientArea != null ? lastClientArea : getClientArea();
 	updateButtons();
 	updateTabHeight(false);
 	updateItems(selectedIndex);
@@ -4099,7 +4090,8 @@ void updateBkImages(boolean colorChanged) {
 					if (wrapped || gradientColors == null) {
 						bkImageBounds[i]=null;
 						control.setBackgroundImage(null);
-						control.setBackground(getBackground());
+						// a custom renderer may paint anything behind the control
+						control.setBackground(useDefaultRenderer ? getBackground() : getPaintedColor(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
 					} else {
 						bounds.width = 10;
 						if (!onBottom) {
@@ -4110,11 +4102,21 @@ void updateBkImages(boolean colorChanged) {
 							bounds.y = -1;
 						}
 						bounds.x = 0;
+						if (bounds.height <= 0) {
+							// drop the cache, so a skipped color change is not lost
+							bkImageBounds[i] = null;
+							continue;
+						}
 						// do not redraw when only translated:
 						if (colorChanged || !bounds.equals(bkImageBounds[i])) {
 							bkImageBounds[i] = bounds;
 							if (controlBkImages[i] != null) controlBkImages[i].dispose();
-							controlBkImages[i] = new Image(control.getDisplay(), (gc, imageWidth, imageHeight) -> renderer.draw(CTabFolderRenderer.PART_BACKGROUND, 0, bounds, gc), bounds.width, bounds.height);
+							controlBkImages[i] = new Image(control.getDisplay(), (gc, imageWidth, imageHeight) -> {
+								// pixels a renderer leaves untouched would stay blank in an image
+								gc.setBackground(getBackground());
+								gc.fillRectangle(0, 0, imageWidth, imageHeight);
+								renderer.draw(CTabFolderRenderer.PART_BACKGROUND, 0, bounds, gc);
+							}, bounds.width, bounds.height);
 							control.setBackground(null);
 							control.setBackgroundImage(controlBkImages[i]);
 						}
@@ -4123,6 +4125,52 @@ void updateBkImages(boolean colorChanged) {
 			}
 		}
 
+	}
+}
+/** Gives the controls with a flat background the color the renderer now paints behind them. */
+void updatePaintedBackgrounds() {
+	paintedBackgroundsPending = false;
+	if (isDisposed() || useDefaultRenderer || hovering || controls == null) return;
+	for (Control control : controls) {
+		if (control.isDisposed() || control.getBackgroundImage() != null) continue;
+		Rectangle bounds = control.getBounds();
+		Color color = getPaintedColor(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+		if (!color.equals(control.getBackground())) control.setBackground(color);
+	}
+}
+/** Returns the color the folder paints at the given point, as onPaint draws body and header. */
+Color getPaintedColor(int x, int y) {
+	Point size = getSize();
+	if (x < 0 || y < 0 || x >= size.x || y >= size.y) return getBackground();
+	Rectangle bodyRect = new Rectangle(0, 0, size.x, size.y);
+	// a few pixels around the point, translated, so the renderer still gets the full folder bounds
+	Image image = new Image(getDisplay(), (gc, imageWidth, imageHeight) -> {
+		Transform transform = new Transform(gc.getDevice());
+		try {
+			transform.translate(1 - x, 1 - y);
+			gc.setTransform(transform);
+			// in user space, so that a renderer saving and restoring the clipping keeps it
+			gc.setClipping(x - 1, y - 1, imageWidth, imageHeight);
+			gc.setFont(getFont());
+			gc.setForeground(getForeground());
+			// pixels a renderer leaves untouched show the widget background on screen
+			gc.setBackground(getBackground());
+			gc.fillRectangle(x - 1, y - 1, imageWidth, imageHeight);
+			renderer.draw(CTabFolderRenderer.PART_BODY, SWT.BACKGROUND | SWT.FOREGROUND, bodyRect, gc);
+			gc.setFont(getFont());
+			gc.setForeground(getForeground());
+			gc.setBackground(getBackground());
+			renderer.draw(CTabFolderRenderer.PART_HEADER, SWT.BACKGROUND | SWT.FOREGROUND, bodyRect, gc);
+		} finally {
+			transform.dispose();
+		}
+	}, 3, 3);
+	try {
+		// the zoom the folder is shown at, so that the renderer is invoked as on screen
+		ImageData data = image.getImageData(DPIUtil.getZoomForAutoscaleProperty(getShell().getZoom()));
+		return new Color(data.palette.getRGB(data.getPixel(data.width / 2, data.height / 2)));
+	} finally {
+		image.dispose();
 	}
 }
 String _getToolTip(int x, int y) {

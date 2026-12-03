@@ -14,19 +14,20 @@
  */
 package org.eclipse.swt.tests.cocoa;
 
-import org.junit.runner.RunWith;
-import org.junit.runners.Suite;
+import org.junit.platform.suite.api.SelectClasses;
+import org.junit.platform.suite.api.Suite;
 
-
-@RunWith(Suite.class)
-@Suite.SuiteClasses({
-		// Test.class be added here.
+@Suite
+@SelectClasses({
+	Test_cocoa_AccessibleTextRanges.class,
+	Test_cocoa_GLCanvas.class,
+	Test_cocoa_SystemMenu.class,
+	Test_cocoa_ImageGCAlpha.class,
+	Test_cocoa_DefaultFont.class,
+	Test_cocoa_ReleasedChildren.class,
+	Test_cocoa_GCCopyArea.class
 })
 
 public class AllCocoaTests {
-
-	public static void main(String[] args) {
-//		JUnitCore.main(AllCocoaTests.class.getName()); // Enable once a test is added.
-	}
 
 }

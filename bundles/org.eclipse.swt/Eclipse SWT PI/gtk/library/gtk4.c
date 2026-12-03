@@ -635,6 +635,18 @@ JNIEXPORT void JNICALL GTK4_NATIVE(gdk_1content_1serializer_1set_1task_1data)
 }
 #endif
 
+#ifndef NO_gdk_1drag_1get_1selected_1action
+JNIEXPORT jint JNICALL GTK4_NATIVE(gdk_1drag_1get_1selected_1action)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jint rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gdk_1drag_1get_1selected_1action_FUNC);
+	rc = (jint)gdk_drag_get_selected_action((GdkDrag *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gdk_1drag_1get_1selected_1action_FUNC);
+	return rc;
+}
+#endif
+
 #ifndef NO_gdk_1drop_1finish
 JNIEXPORT void JNICALL GTK4_NATIVE(gdk_1drop_1finish)
 	(JNIEnv *env, jclass that, jlong arg0, jint arg1)
@@ -691,6 +703,30 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gdk_1drop_1read_1value_1finish)
 fail:
 	if (arg2 && lparg2) (*env)->ReleaseLongArrayElements(env, arg2, lparg2, 0);
 	GTK4_NATIVE_EXIT(env, that, gdk_1drop_1read_1value_1finish_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gdk_1paintable_1get_1intrinsic_1height
+JNIEXPORT jint JNICALL GTK4_NATIVE(gdk_1paintable_1get_1intrinsic_1height)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jint rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gdk_1paintable_1get_1intrinsic_1height_FUNC);
+	rc = (jint)gdk_paintable_get_intrinsic_height((GdkPaintable *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gdk_1paintable_1get_1intrinsic_1height_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gdk_1paintable_1get_1intrinsic_1width
+JNIEXPORT jint JNICALL GTK4_NATIVE(gdk_1paintable_1get_1intrinsic_1width)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jint rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gdk_1paintable_1get_1intrinsic_1width_FUNC);
+	rc = (jint)gdk_paintable_get_intrinsic_width((GdkPaintable *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gdk_1paintable_1get_1intrinsic_1width_FUNC);
 	return rc;
 }
 #endif
@@ -803,6 +839,20 @@ JNIEXPORT void JNICALL GTK4_NATIVE(gsk_1render_1node_1unref)
 	GTK4_NATIVE_ENTER(env, that, gsk_1render_1node_1unref_FUNC);
 	gsk_render_node_unref((GskRenderNode *)arg0);
 	GTK4_NATIVE_EXIT(env, that, gsk_1render_1node_1unref_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1actionable_1set_1action_1name
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1actionable_1set_1action_1name)
+	(JNIEnv *env, jclass that, jlong arg0, jbyteArray arg1)
+{
+	jbyte *lparg1=NULL;
+	GTK4_NATIVE_ENTER(env, that, gtk_1actionable_1set_1action_1name_FUNC);
+	if (arg1) if ((lparg1 = (*env)->GetByteArrayElements(env, arg1, NULL)) == NULL) goto fail;
+	gtk_actionable_set_action_name((GtkActionable *)arg0, (const char *)lparg1);
+fail:
+	if (arg1 && lparg1) (*env)->ReleaseByteArrayElements(env, arg1, lparg1, 0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1actionable_1set_1action_1name_FUNC);
 }
 #endif
 
@@ -1380,6 +1430,18 @@ JNIEXPORT jint JNICALL GTK4_NATIVE(gtk_1event_1controller_1get_1current_1event_1
 	GTK4_NATIVE_ENTER(env, that, gtk_1event_1controller_1get_1current_1event_1state_FUNC);
 	rc = (jint)gtk_event_controller_get_current_event_state((GtkEventController *)arg0);
 	GTK4_NATIVE_EXIT(env, that, gtk_1event_1controller_1get_1current_1event_1state_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1event_1controller_1get_1name
+JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1event_1controller_1get_1name)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jlong rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1event_1controller_1get_1name_FUNC);
+	rc = (jlong)gtk_event_controller_get_name((GtkEventController *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1event_1controller_1get_1name_FUNC);
 	return rc;
 }
 #endif
@@ -1998,6 +2060,24 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1gesture_1zoom_1new)
 }
 #endif
 
+#ifndef NO_gtk_1gl_1area_1set_1allowed_1apis
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1gl_1area_1set_1allowed_1apis)
+	(JNIEnv *env, jclass that, jlong arg0, jint arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1gl_1area_1set_1allowed_1apis_FUNC);
+/*
+	gtk_gl_area_set_allowed_apis((GtkGLArea *)arg0, (GdkGLAPI)arg1);
+*/
+	{
+		GTK4_LOAD_FUNCTION(fp, gtk_gl_area_set_allowed_apis)
+		if (fp) {
+			((void (CALLING_CONVENTION*)(GtkGLArea *, GdkGLAPI))fp)((GtkGLArea *)arg0, (GdkGLAPI)arg1);
+		}
+	}
+	GTK4_NATIVE_EXIT(env, that, gtk_1gl_1area_1set_1allowed_1apis_FUNC);
+}
+#endif
+
 #ifndef NO_gtk_1header_1bar_1new
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1header_1bar_1new)
 	(JNIEnv *env, jclass that)
@@ -2094,6 +2174,16 @@ JNIEXPORT jboolean JNICALL GTK4_NATIVE(gtk_1im_1context_1filter_1keypress)
 }
 #endif
 
+#ifndef NO_gtk_1im_1context_1set_1client_1widget
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1im_1context_1set_1client_1widget)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1im_1context_1set_1client_1widget_FUNC);
+	gtk_im_context_set_client_widget((GtkIMContext *)arg0, (GtkWidget *)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1im_1context_1set_1client_1widget_FUNC);
+}
+#endif
+
 #ifndef NO_gtk_1image_1clear
 JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1image_1clear)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -2168,6 +2258,16 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1keyval_1trigger_1new)
 }
 #endif
 
+#ifndef NO_gtk_1label_1set_1max_1width_1chars
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1label_1set_1max_1width_1chars)
+	(JNIEnv *env, jclass that, jlong arg0, jint arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1label_1set_1max_1width_1chars_FUNC);
+	gtk_label_set_max_width_chars((GtkLabel *)arg0, (int)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1label_1set_1max_1width_1chars_FUNC);
+}
+#endif
+
 #ifndef NO_gtk_1label_1set_1wrap
 JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1label_1set_1wrap)
 	(JNIEnv *env, jclass that, jlong arg0, jboolean arg1)
@@ -2238,6 +2338,23 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1native_1get_1surface)
 }
 #endif
 
+#ifndef NO_gtk_1native_1get_1surface_1transform
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1native_1get_1surface_1transform)
+	(JNIEnv *env, jclass that, jlong arg0, jdoubleArray arg1, jdoubleArray arg2)
+{
+	jdouble *lparg1=NULL;
+	jdouble *lparg2=NULL;
+	GTK4_NATIVE_ENTER(env, that, gtk_1native_1get_1surface_1transform_FUNC);
+	if (arg1) if ((lparg1 = (*env)->GetDoubleArrayElements(env, arg1, NULL)) == NULL) goto fail;
+	if (arg2) if ((lparg2 = (*env)->GetDoubleArrayElements(env, arg2, NULL)) == NULL) goto fail;
+	gtk_native_get_surface_transform((GtkNative *)arg0, lparg1, lparg2);
+fail:
+	if (arg2 && lparg2) (*env)->ReleaseDoubleArrayElements(env, arg2, lparg2, 0);
+	if (arg1 && lparg1) (*env)->ReleaseDoubleArrayElements(env, arg1, lparg1, 0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1native_1get_1surface_1transform_FUNC);
+}
+#endif
+
 #ifndef NO_gtk_1picture_1new
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1picture_1new)
 	(JNIEnv *env, jclass that)
@@ -2267,6 +2384,22 @@ JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1picture_1set_1paintable)
 	GTK4_NATIVE_ENTER(env, that, gtk_1picture_1set_1paintable_FUNC);
 	gtk_picture_set_paintable((GtkPicture *)arg0, (GdkPaintable *)arg1);
 	GTK4_NATIVE_EXIT(env, that, gtk_1picture_1set_1paintable_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1popover_1menu_1add_1child
+JNIEXPORT jboolean JNICALL GTK4_NATIVE(gtk_1popover_1menu_1add_1child)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1, jbyteArray arg2)
+{
+	jbyte *lparg2=NULL;
+	jboolean rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1popover_1menu_1add_1child_FUNC);
+	if (arg2) if ((lparg2 = (*env)->GetByteArrayElements(env, arg2, NULL)) == NULL) goto fail;
+	rc = (jboolean)gtk_popover_menu_add_child((GtkPopoverMenu *)arg0, (GtkWidget *)arg1, (const char *)lparg2);
+fail:
+	if (arg2 && lparg2) (*env)->ReleaseByteArrayElements(env, arg2, lparg2, 0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1popover_1menu_1add_1child_FUNC);
+	return rc;
 }
 #endif
 
@@ -2302,6 +2435,18 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1popover_1menu_1new_1from_1model_1full)
 	GTK4_NATIVE_ENTER(env, that, gtk_1popover_1menu_1new_1from_1model_1full_FUNC);
 	rc = (jlong)gtk_popover_menu_new_from_model_full((GMenuModel *)arg0, (GtkPopoverMenuFlags)arg1);
 	GTK4_NATIVE_EXIT(env, that, gtk_1popover_1menu_1new_1from_1model_1full_FUNC);
+	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1popover_1menu_1remove_1child
+JNIEXPORT jboolean JNICALL GTK4_NATIVE(gtk_1popover_1menu_1remove_1child)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
+{
+	jboolean rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1popover_1menu_1remove_1child_FUNC);
+	rc = (jboolean)gtk_popover_menu_remove_child((GtkPopoverMenu *)arg0, (GtkWidget *)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1popover_1menu_1remove_1child_FUNC);
 	return rc;
 }
 #endif
@@ -2488,6 +2633,28 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1shortcut_1new)
 }
 #endif
 
+#ifndef NO_gtk_1size_1group_1add_1widget
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1size_1group_1add_1widget)
+	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1size_1group_1add_1widget_FUNC);
+	gtk_size_group_add_widget((GtkSizeGroup *)arg0, (GtkWidget *)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1size_1group_1add_1widget_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1size_1group_1new
+JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1size_1group_1new)
+	(JNIEnv *env, jclass that, jint arg0)
+{
+	jlong rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1size_1group_1new_FUNC);
+	rc = (jlong)gtk_size_group_new((GtkSizeGroupMode)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1size_1group_1new_FUNC);
+	return rc;
+}
+#endif
+
 #ifndef NO_gtk_1snapshot_1append_1cairo
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1snapshot_1append_1cairo)
 	(JNIEnv *env, jclass that, jlong arg0, jlong arg1)
@@ -2497,6 +2664,20 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1snapshot_1append_1cairo)
 	rc = (jlong)gtk_snapshot_append_cairo((GtkSnapshot *)arg0, (const graphene_rect_t *)arg1);
 	GTK4_NATIVE_EXIT(env, that, gtk_1snapshot_1append_1cairo_FUNC);
 	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1snapshot_1append_1color
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1snapshot_1append_1color)
+	(JNIEnv *env, jclass that, jlong arg0, jobject arg1, jlong arg2)
+{
+	GdkRGBA _arg1, *lparg1=NULL;
+	GTK4_NATIVE_ENTER(env, that, gtk_1snapshot_1append_1color_FUNC);
+	if (arg1) if ((lparg1 = getGdkRGBAFields(env, arg1, &_arg1)) == NULL) goto fail;
+	gtk_snapshot_append_color((GtkSnapshot *)arg0, (const GdkRGBA *)lparg1, (const graphene_rect_t *)arg2);
+fail:
+	if (arg1 && lparg1) setGdkRGBAFields(env, arg1, lparg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1snapshot_1append_1color_FUNC);
 }
 #endif
 
@@ -2521,6 +2702,34 @@ JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1snapshot_1new)
 	rc = (jlong)gtk_snapshot_new();
 	GTK4_NATIVE_EXIT(env, that, gtk_1snapshot_1new_FUNC);
 	return rc;
+}
+#endif
+
+#ifndef NO_gtk_1snapshot_1pop
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1snapshot_1pop)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1snapshot_1pop_FUNC);
+	gtk_snapshot_pop((GtkSnapshot *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1snapshot_1pop_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1snapshot_1push_1mask
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1snapshot_1push_1mask)
+	(JNIEnv *env, jclass that, jlong arg0, jint arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1snapshot_1push_1mask_FUNC);
+/*
+	gtk_snapshot_push_mask((GtkSnapshot *)arg0, arg1);
+*/
+	{
+		GTK4_LOAD_FUNCTION(fp, gtk_snapshot_push_mask)
+		if (fp) {
+			((void (CALLING_CONVENTION*)(GtkSnapshot *, jint))fp)((GtkSnapshot *)arg0, arg1);
+		}
+	}
+	GTK4_NATIVE_EXIT(env, that, gtk_1snapshot_1push_1mask_FUNC);
 }
 #endif
 
@@ -2909,6 +3118,18 @@ fail:
 }
 #endif
 
+#ifndef NO_gtk_1widget_1observe_1controllers
+JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1widget_1observe_1controllers)
+	(JNIEnv *env, jclass that, jlong arg0)
+{
+	jlong rc = 0;
+	GTK4_NATIVE_ENTER(env, that, gtk_1widget_1observe_1controllers_FUNC);
+	rc = (jlong)gtk_widget_observe_controllers((GtkWidget *)arg0);
+	GTK4_NATIVE_EXIT(env, that, gtk_1widget_1observe_1controllers_FUNC);
+	return rc;
+}
+#endif
+
 #ifndef NO_gtk_1widget_1paintable_1new
 JNIEXPORT jlong JNICALL GTK4_NATIVE(gtk_1widget_1paintable_1new)
 	(JNIEnv *env, jclass that, jlong arg0)
@@ -2940,6 +3161,16 @@ JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1widget_1remove_1controller)
 	GTK4_NATIVE_ENTER(env, that, gtk_1widget_1remove_1controller_FUNC);
 	gtk_widget_remove_controller((GtkWidget *)arg0, (GtkEventController *)arg1);
 	GTK4_NATIVE_EXIT(env, that, gtk_1widget_1remove_1controller_FUNC);
+}
+#endif
+
+#ifndef NO_gtk_1widget_1set_1can_1target
+JNIEXPORT void JNICALL GTK4_NATIVE(gtk_1widget_1set_1can_1target)
+	(JNIEnv *env, jclass that, jlong arg0, jboolean arg1)
+{
+	GTK4_NATIVE_ENTER(env, that, gtk_1widget_1set_1can_1target_FUNC);
+	gtk_widget_set_can_target((GtkWidget *)arg0, (gboolean)arg1);
+	GTK4_NATIVE_EXIT(env, that, gtk_1widget_1set_1can_1target_FUNC);
 }
 #endif
 

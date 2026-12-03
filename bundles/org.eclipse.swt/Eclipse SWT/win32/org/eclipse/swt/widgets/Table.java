@@ -15,9 +15,6 @@
  *******************************************************************************/
 package org.eclipse.swt.widgets;
 
-
-//import java.util.*;
-
 import org.eclipse.swt.*;
 import org.eclipse.swt.events.*;
 import org.eclipse.swt.graphics.*;
@@ -102,7 +99,6 @@ public class Table extends Composite {
 	static final int H_SCROLL_LIMIT = 32;
 	static final int V_SCROLL_LIMIT = 16;
 	static final int DRAG_IMAGE_SIZE = 301;
-	static boolean COMPRESS_ITEMS = true;
 	static final long TableProc;
 	static final TCHAR TableClass = new TCHAR (OS.WC_LISTVIEW, true);
 	static final TCHAR HeaderClass = new TCHAR (OS.WC_HEADER, true);
@@ -328,11 +324,9 @@ boolean _hasItems () {
 
 void _initItems () {
 	items = new TableItem [4];
-	if (COMPRESS_ITEMS) {
-		if ((style & SWT.VIRTUAL) != 0) {
-			keyCount = 0;
-			keys = new int [4];
-		}
+	if ((style & SWT.VIRTUAL) != 0) {
+		keyCount = 0;
+		keys = new int [4];
 	}
 }
 
@@ -655,7 +649,8 @@ long callWindowProc (long hwnd, int msg, long wParam, long lParam, boolean force
 		}
 
 		case OS.WM_PAINT:
-			painted = true;
+			// An empty table has measured no row yet, so scrolling calls must still measure before they scroll
+			if (!painted && OS.SendMessage (handle, OS.LVM_GETITEMCOUNT, 0, 0) != 0) painted = true;
 			break;
 	}
 	return code;
@@ -957,6 +952,27 @@ LRESULT CDDS_SUBITEMPOSTPAINT (NMLVCUSTOMDRAW nmcd, long wParam, long lParam) {
 	return null;
 }
 
+@Override
+boolean fillsUnfocusedSelection () {
+	return (style & SWT.HIDE_SELECTION) == 0 && super.fillsUnfocusedSelection ();
+}
+
+/** Fills an unfocused selected cell over the selection the native table has painted for the row. */
+private boolean fillNativeUnfocusedSelection (NMLVCUSTOMDRAW nmcd, TableItem item, long hDC) {
+	if (!fillsUnfocusedSelection ()) return false;
+	if (!OS.IsWindowVisible (handle) || !OS.IsWindowEnabled (handle)) return false;
+	if (hotIndex == nmcd.dwItemSpec || (nmcd.uItemState & OS.CDIS_DROPHILITED) != 0) return false;
+	if ((style & SWT.FULL_SELECTION) == 0 && nmcd.iSubItem != OS.SendMessage (hwndHeader, OS.HDM_ORDERTOINDEX, 0, 0)) return false;
+	LVITEM lvItem = new LVITEM ();
+	lvItem.mask = OS.LVIF_STATE;
+	lvItem.stateMask = OS.LVIS_SELECTED;
+	lvItem.iItem = (int)nmcd.dwItemSpec;
+	if (OS.SendMessage (handle, OS.LVM_GETITEM, 0, lvItem) == 0 || (lvItem.state & OS.LVIS_SELECTED) == 0) return false;
+	RECT rect = item.getBounds ((int)nmcd.dwItemSpec, nmcd.iSubItem, true, true, true, true, hDC);
+	fillBackground (hDC, getUnfocusedSelectionPixel (), rect);
+	return true;
+}
+
 LRESULT CDDS_SUBITEMPREPAINT (NMLVCUSTOMDRAW nmcd, long wParam, long lParam) {
 	long hDC = nmcd.hdc;
 	if (explorerTheme && !ignoreCustomDraw && hooks (SWT.EraseItem) && (nmcd.left != nmcd.right)) {
@@ -1000,6 +1016,7 @@ LRESULT CDDS_SUBITEMPREPAINT (NMLVCUSTOMDRAW nmcd, long wParam, long lParam) {
 	int clrTextBk = item.cellBackground != null ? item.cellBackground [nmcd.iSubItem] : -1;
 	if (clrTextBk == -1) clrTextBk = item.background;
 	if (selectionForeground != -1) clrText = selectionForeground;
+	if (!hooks (SWT.EraseItem) && fillNativeUnfocusedSelection (nmcd, item, hDC)) clrTextBk = getUnfocusedSelectionPixel ();
 	/*
 	* Bug in Windows.  When the table has the extended style
 	* LVS_EX_FULLROWSELECT and LVM_SETBKCOLOR is used with
@@ -3567,7 +3584,12 @@ void sendEraseItemEvent (TableItem item, NMLVCUSTOMDRAW nmcd, long lParam, Event
 				int iStateId = selected ? OS.LISS_SELECTED : OS.LISS_HOT;
 				if (OS.GetFocus () != handle && selected && !drawHot) iStateId = OS.LISS_SELECTEDNOTFOCUS;
 				if (drawDrophilited) iStateId = OS.LISS_SELECTED;
-				OS.DrawThemeBackground (hTheme, hDC, OS.LVP_LISTITEM, iStateId, rect, pClipRect);
+				if (iStateId == OS.LISS_SELECTEDNOTFOCUS && fillsUnfocusedSelection ()) {
+					OS.IntersectRect (rect, rect, pClipRect);
+					fillBackground (hDC, getUnfocusedSelectionPixel (), rect);
+				} else {
+					OS.DrawThemeBackground (hTheme, hDC, OS.LVP_LISTITEM, iStateId, rect, pClipRect);
+				}
 				OS.CloseThemeData (hTheme);
 			}
 		} else {
@@ -5377,26 +5399,6 @@ public void showSelection () {
 	}
 }
 
-/*public*/ void sort () {
-	checkWidget ();
-//	if ((style & SWT.VIRTUAL) != 0) return;
-//	int itemCount = OS.SendMessage (handle, OS.LVM_GETITEMCOUNT, 0, 0);
-//	if (itemCount == 0 || itemCount == 1) return;
-//	Comparator comparator = new Comparator () {
-//		int index = sortColumn == null ? 0 : indexOf (sortColumn);
-//		public int compare (Object object1, Object object2) {
-//			TableItem item1 = (TableItem) object1, item2 = (TableItem) object2;
-//			if (sortDirection == SWT.UP || sortDirection == SWT.NONE) {
-//				return item1.getText (index).compareTo (item2.getText (index));
-//			} else {
-//				return item2.getText (index).compareTo (item1.getText (index));
-//			}
-//		}
-//	};
-//	Arrays.sort (items, 0, itemCount, comparator);
-//	redraw ();
-}
-
 @Override
 void subclass () {
 	super.subclass ();
@@ -6667,7 +6669,7 @@ LRESULT wmNotifyChild (NMHDR hdr, long wParam, long lParam) {
 		case OS.NM_CUSTOMDRAW: {
 			long hwndHeader = OS.SendMessage (handle, OS.LVM_GETHEADER, 0, 0);
 			if (hdr.hwndFrom == hwndHeader) break;
-			if (!customDraw && findImageControl () == null) {
+			if (!customDraw && findImageControl () == null && !fillsUnfocusedSelection ()) {
 				/*
 				* Feature in Windows.  When the table is disabled, it draws
 				* with a gray background but does not gray the text.  The fix
@@ -7131,6 +7133,7 @@ LRESULT wmNotifyToolTip (NMHDR hdr, long wParam, long lParam) {
 }
 
 private boolean positionTooltip(NMHDR hdr, long lParam) {
+	boolean positioned = false;
 	LVHITTESTINFO pinfo = new LVHITTESTINFO ();
 	int pos = OS.GetMessagePos ();
 	POINT pt = new POINT();
@@ -7162,7 +7165,7 @@ private boolean positionTooltip(NMHDR hdr, long lParam) {
 				if (adjustedTooltipBounds != null) {
 					OS.SetWindowPos(hwndToolTip, 0, adjustedTooltipBounds.x, adjustedTooltipBounds.y,
 							adjustedTooltipBounds.width, adjustedTooltipBounds.height, flags);
-					return true;
+					positioned = true;
 				}
 			} else if (isCustomToolTip()) {
 				RECT itemRect = getItemBounds(pinfo, item, hDC);
@@ -7183,7 +7186,7 @@ private boolean positionTooltip(NMHDR hdr, long lParam) {
 					string.getChars (0, string.length (), chars, 0);
 					shell.setToolTipText (lpnmtdi, chars);
 					OS.MoveMemory (lParam, lpnmtdi, NMTTDISPINFO.sizeof);
-					return true;
+					positioned = true;
 				}
 			}
 		}
@@ -7191,7 +7194,7 @@ private boolean positionTooltip(NMHDR hdr, long lParam) {
 		if (newFont != 0) OS.SelectObject (hDC, oldFont);
 		OS.ReleaseDC (handle, hDC);
 	}
-	return false;
+	return positioned;
 }
 
 private RECT getItemBounds(LVHITTESTINFO pinfo, TableItem item, long hDC) {
@@ -7238,7 +7241,11 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 				RECT cellRect = item.getBounds (pinfo.iItem, pinfo.iSubItem, true, true, false, false, hDC);
 				if (hooks (SWT.EraseItem)) {
 					Event event = sendEraseItemEvent (item, nmcd, pinfo.iSubItem, cellRect);
-					if (isDisposed () || item.isDisposed ()) break;
+					if (isDisposed () || item.isDisposed ()) {
+						OS.SelectObject (hDC, oldFont);
+						OS.ReleaseDC (handle, hDC);
+						break;
+					}
 					if (event.doit) {
 						drawForeground = (event.detail & SWT.FOREGROUND) != 0;
 					} else {
@@ -7247,6 +7254,9 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 				}
 				if (drawForeground) {
 					int nSavedDC = OS.SaveDC (nmcd.hdc);
+					// The tooltip was sized from a measurement taken with the cell's own font, so the text
+					// has to be drawn with it as well; RestoreDC reverts the selection.
+					OS.SelectObject (nmcd.hdc, hFont);
 					int gridWidth = getLinesVisible () ? getGridLineWidthInPixels() : 0;
 					RECT insetRect = toolTipInset (cellRect);
 					OS.SetWindowOrgEx (nmcd.hdc, insetRect.left, insetRect.top, null);
@@ -7254,7 +7264,7 @@ LRESULT wmNotifyToolTip (NMTTCUSTOMDRAW nmcd, long lParam) {
 					data.device = display;
 					data.foreground = OS.GetTextColor (nmcd.hdc);
 					data.background = OS.GetBkColor (nmcd.hdc);
-					data.font = Font.win32_new (display, hFont);
+					data.font = SWTFontProvider.getFont (display, hFont, nativeZoom);
 					GC gc = createNewGC(nmcd.hdc, data);
 					int x = cellRect.left;
 					if (pinfo.iSubItem != 0) x -= gridWidth;
@@ -7304,9 +7314,13 @@ void destroyImageList() {
 	// the size of the image to the minimum (1,1) and then set the imageList to 0.
 	long hImageList = OS.ImageList_Create (1, 1, 0, 0, 0);
 	long oldStateImageList = OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_STATE, hImageList);
-	long oldhImageList = OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, hImageList);
-	OS.ImageList_Destroy(oldStateImageList);
-	OS.ImageList_Destroy(oldhImageList);
+	/*
+	* Only the state image list is owned by the table. The LVSIL_SMALL image
+	* list is a handle of an ImageList that the Display shares among all
+	* controls, so it is only detached here and must not be destroyed.
+	*/
+	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, hImageList);
+	if (oldStateImageList != 0) OS.ImageList_Destroy(oldStateImageList);
 	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_STATE, 0);
 	OS.SendMessage (handle, OS.LVM_SETIMAGELIST, OS.LVSIL_SMALL, 0);
 	OS.ImageList_Destroy(hImageList);
@@ -7347,14 +7361,10 @@ void handleDPIChange(Event event, float scalingFactor) {
 	setItemHeight(-1);
 
 	for (TableItem item : getItems()) {
-		if (item != null && !item.isDisposed()) {
-			item.notifyListeners(SWT.ZoomChanged, event);
-		}
+		notifyZoomChanged(item, event);
 	}
 	for (TableColumn tableColumn : getColumns()) {
-		if (tableColumn != null && !tableColumn.isDisposed()) {
-			tableColumn.notifyListeners(SWT.ZoomChanged, event);
-		}
+		notifyZoomChanged(tableColumn, event);
 	}
 
 	if (getColumns().length == 0 && scrollWidth != 0) {

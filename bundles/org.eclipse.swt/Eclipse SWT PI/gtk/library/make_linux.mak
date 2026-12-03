@@ -1,5 +1,5 @@
 #*******************************************************************************
-# Copyright (c) 2000, 2016 IBM Corporation and others.
+# Copyright (c) 2000, 2026 IBM Corporation and others.
 #
 # This program and the accompanying materials
 # are made available under the terms of the Eclipse Public License 2.0
@@ -96,7 +96,7 @@ endif
 SWTPI_OBJECTS = swt.o os.o os_structs.o os_custom.o os_stats.o $(GTKX_OBJECTS)
 CAIRO_OBJECTS = swt.o cairo.o cairo_structs.o cairo_stats.o
 ATK_OBJECTS = swt.o atk.o atk_structs.o atk_custom.o atk_stats.o
-WEBKIT_OBJECTS = swt.o webkitgtk.o webkitgtk_structs.o webkitgtk_stats.o webkitgtk_custom.o
+WEBKIT_OBJECTS = swt.o webkitgtk.o webkitgtk_structs.o webkitgtk_stats.o
 GLX_OBJECTS = swt.o glx.o glx_structs.o glx_stats.o
 
 CFLAGS := $(CFLAGS) \
@@ -213,7 +213,7 @@ make_webkit: $(WEBKIT_LIB)
 $(WEBKIT_LIB): $(WEBKIT_OBJECTS)
 	$(CC) $(LFLAGS) -o $(WEBKIT_LIB) $(WEBKIT_OBJECTS) $(WEBKITLIBS)
 
-webkitgtk.o: webkitgtk.c webkitgtk_custom.h
+webkitgtk.o: webkitgtk.c
 	$(CC) $(CFLAGS) $(WEBKITCFLAGS) -c webkitgtk.c
 
 webkitgtk_structs.o: webkitgtk_structs.c
@@ -221,9 +221,6 @@ webkitgtk_structs.o: webkitgtk_structs.c
 
 webkitgtk_stats.o: webkitgtk_stats.c webkitgtk_stats.h
 	$(CC) $(CFLAGS) $(WEBKITCFLAGS) -c webkitgtk_stats.c
-
-webkitgtk_custom.o: webkitgtk_custom.c
-	$(CC) $(CFLAGS) $(WEBKITCFLAGS) -c webkitgtk_custom.c
 
 #
 # GLX lib
@@ -252,11 +249,10 @@ glx_stats.o: glx_stats.c glx_stats.h
 # can be done at runtime.
 ifeq ($(MODEL),x86_64)
 PERMITTED_LIBRARIES=libc.so.6 libpthread.so.0 libdl.so.2 libm.so.6
-ifeq ($(GTK_VERSION), 4.0)
 PERMITTED_GLIBC_VERSION=2.34
+ifeq ($(GTK_VERSION), 4.0)
 PERMITTED_GTK_LIBRARIES = libgtk-4.so.1
 else
-PERMITTED_GLIBC_VERSION=2.14
 PERMITTED_GTK_LIBRARIES = libgtk-3.so.0 libgdk-3.so.0 libcairo.so.2 libgthread-2.0.so.0
 endif
 checklibs: all

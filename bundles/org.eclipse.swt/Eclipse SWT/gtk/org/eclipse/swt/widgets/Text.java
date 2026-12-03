@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2000, 2025 IBM Corporation and others.
+ * Copyright (c) 2000, 2026 IBM Corporation and others.
  *
  * This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License 2.0
@@ -67,7 +67,7 @@ import org.eclipse.swt.internal.gtk4.*;
 public class Text extends Scrollable {
 	long bufferHandle;
 	long imContext;
-	int tabs = 8, lastEventTime = 0;
+	int tabs = 8;
 	long gdkEventKey = 0;
 	int fixStart = -1, fixEnd = -1;
 	boolean doubleClick;
@@ -231,6 +231,8 @@ void createHandle (int index) {
 
 		if (GTK.GTK4) {
 			OS.swt_fixed_add(fixedHandle, handle);
+			/* Clip the entry when it is allocated more than requested, see resizeHandle() */
+			GTK4.gtk_widget_set_overflow(fixedHandle, GTK4.GTK_OVERFLOW_HIDDEN);
 			textHandle = GTK4.gtk_editable_get_delegate(handle);
 			if ((style & SWT.SEARCH) == 0) {
 				bufferHandle = GTK4.gtk_entry_get_buffer(handle);
@@ -517,7 +519,7 @@ void applySegments () {
 	char [] separator = { getOrientation () == SWT.RIGHT_TO_LEFT ? RTL_MARK : LTR_MARK };
 	if ((style & SWT.SINGLE) != 0) {
 		OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-		OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+		OS.g_signal_handlers_block_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 		int limit = GTK.gtk_entry_get_max_length (handle);
 		if (limit != 0) GTK.gtk_entry_set_max_length (handle, translateOffset (limit));
 		int [] pos = new int [1];
@@ -537,7 +539,7 @@ void applySegments () {
 			GTK.gtk_editable_insert_text (handle, buffer, buffer.length, pos);
 		}
 		OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-		OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+		OS.g_signal_handlers_unblock_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 	} else {
 		OS.g_signal_handlers_block_matched (bufferHandle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 		OS.g_signal_handlers_block_matched (bufferHandle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, TEXT_BUFFER_INSERT_TEXT);
@@ -568,7 +570,7 @@ void clearSegments (boolean applyText) {
 	if ((style & SWT.SINGLE) != 0) {
 		OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 		if (applyText) {
-			OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+			OS.g_signal_handlers_block_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
 			long ptr;
 			if (GTK.GTK4) {
 				ptr = GTK.gtk_entry_buffer_get_text(bufferHandle);
@@ -581,7 +583,7 @@ void clearSegments (boolean applyText) {
 				end = (int)OS.g_utf16_offset_to_utf8_offset (ptr, segments[i] + 1);
 				GTK.gtk_editable_delete_text (handle, start, end);
 			}
-			OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+			OS.g_signal_handlers_unblock_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
 		}
 		int limit = GTK.gtk_entry_get_max_length (handle);
 		if (limit != 0) GTK.gtk_entry_set_max_length (handle, untranslateOffset (limit));
@@ -837,6 +839,7 @@ GdkRGBA defaultBackground () {
 @Override
 void deregister () {
 	super.deregister ();
+	if (GTK.GTK4 && (style & SWT.SINGLE) != 0 && textHandle != 0) display.removeWidget (textHandle);
 	if (bufferHandle != 0) display.removeWidget (bufferHandle);
 	if (imContext != 0) display.removeWidget (imContext);
 }
@@ -878,9 +881,7 @@ long eventWindow () {
 
 @Override
 boolean filterKey (long event) {
-	int time = GDK.gdk_event_get_time (event);
-	if (time != lastEventTime) {
-		lastEventTime = time;
+	if (imShouldFilter (event)) {
 		if (imContext != 0) {
 			if (GTK.GTK4)
 				return GTK4.gtk_im_context_filter_keypress (imContext, event);
@@ -1030,12 +1031,8 @@ public int getCharCount () {
 	checkWidget ();
 	int result;
 	if ((style & SWT.SINGLE) != 0) {
-		if (GTK.GTK4) {
-			result = GTK4.gtk_entry_get_text_length(handle);
-		} else {
-			long str = GTK3.gtk_entry_get_text(handle);
-			result = (int)OS.g_utf16_strlen(str, -1);
-		}
+		long str = GTK.GTK4 ? GTK.gtk_entry_buffer_get_text(bufferHandle) : GTK3.gtk_entry_get_text(handle);
+		result = (int)OS.g_utf16_strlen(str, -1);
 	} else {
 		byte [] startIter =  new byte [ITER_SIZEOF];
 		byte [] endIter =  new byte [ITER_SIZEOF];
@@ -1710,16 +1707,16 @@ long gtk_delete_text (long widget, long start_pos, long end_pos) {
 			fixStart = newStart [0];
 			fixEnd = newEnd [0];
 		}
-		OS.g_signal_stop_emission_by_name (handle, OS.delete_text);
+		OS.g_signal_stop_emission_by_name (verifyHandle (), OS.delete_text);
 	} else {
 		if (newText.length () > 0) {
 			int [] pos = new int [1];
 			pos [0] = (int)end_pos;
 			byte [] buffer = Converter.wcsToMbcs (newText, false);
 			OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-			OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+			OS.g_signal_handlers_block_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 			GTK.gtk_editable_insert_text (handle, buffer, buffer.length, pos);
-			OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+			OS.g_signal_handlers_unblock_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 			OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 			GTK.gtk_editable_set_position (handle, pos [0]);
 			Arrays.fill (buffer, (byte) 0);
@@ -1803,6 +1800,11 @@ long gtk_icon_release (long widget, long icon_pos, long event) {
 	return 0;
 }
 
+/* GTK4: typed text goes into the GtkText delegate, which does not forward insert-text/delete-text */
+long verifyHandle () {
+	return GTK.GTK4 && (style & SWT.SINGLE) != 0 ? textHandle : handle;
+}
+
 @Override
 long gtk_insert_text (long widget, long new_text, long new_text_length, long position) {
 	if (!hooks (SWT.Verify) && !filters (SWT.Verify)) return 0;
@@ -1829,16 +1831,16 @@ long gtk_insert_text (long widget, long new_text, long new_text_length, long pos
 		GTK.gtk_editable_get_selection_bounds (handle, newStart, newEnd);
 		if (newText != null) {
 			if (newStart [0] != newEnd [0]) {
-				OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+				OS.g_signal_handlers_block_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
 				OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 				GTK.gtk_editable_delete_selection (handle);
-				OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+				OS.g_signal_handlers_unblock_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
 				OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
 			}
 			byte [] buffer3 = Converter.wcsToMbcs (newText, false);
-			OS.g_signal_handlers_block_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+			OS.g_signal_handlers_block_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 			GTK.gtk_editable_insert_text (handle, buffer3, buffer3.length, pos);
-			OS.g_signal_handlers_unblock_matched (handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+			OS.g_signal_handlers_unblock_matched (verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 			newStart [0] = newEnd [0] = pos [0];
 		}
 		pos [0] = newEnd [0];
@@ -1847,7 +1849,7 @@ long gtk_insert_text (long widget, long new_text, long new_text_length, long pos
 			fixEnd = newEnd [0];
 		}
 		C.memmove (position, pos, 4);
-		OS.g_signal_stop_emission_by_name (handle, OS.insert_text);
+		OS.g_signal_stop_emission_by_name (verifyHandle (), OS.insert_text);
 	}
 	return 0;
 }
@@ -1933,8 +1935,8 @@ void hookEvents() {
 	super.hookEvents();
 	if ((style & SWT.SINGLE) != 0) {
 		OS.g_signal_connect_closure(handle, OS.changed, display.getClosure (CHANGED), true);
-		OS.g_signal_connect_closure(handle, OS.insert_text, display.getClosure (INSERT_TEXT), false);
-		OS.g_signal_connect_closure(handle, OS.delete_text, display.getClosure (DELETE_TEXT), false);
+		OS.g_signal_connect_closure(verifyHandle (), OS.insert_text, display.getClosure (INSERT_TEXT), false);
+		OS.g_signal_connect_closure(verifyHandle (), OS.delete_text, display.getClosure (DELETE_TEXT), false);
 		OS.g_signal_connect_closure(handle, OS.activate, display.getClosure (ACTIVATE), false);
 
 		if (!GTK.GTK4) {
@@ -2135,8 +2137,25 @@ public void paste () {
 @Override
 void register () {
 	super.register ();
+	if (GTK.GTK4 && (style & SWT.SINGLE) != 0 && textHandle != 0) display.addWidget (textHandle, this);
 	if (bufferHandle != 0) display.addWidget (bufferHandle, this);
 	if (imContext != 0) display.addWidget (imContext, this);
+}
+
+@Override
+void resizeHandle (int width, int height) {
+	super.resizeHandle (width, height);
+	if (GTK.GTK4 && (style & SWT.SINGLE) != 0) {
+		/*
+		 * GtkEntry hands its allocation minus its border and padding to its GtkText, so a
+		 * width below the entry's minimum gives the GtkText a negative width, which GTK
+		 * warns about. Allocate at least the minimum width; fixedHandle clips the entry to
+		 * the requested width, as its own window does on GTK3.
+		 */
+		int [] minimum = new int [1];
+		GTK4.gtk_widget_measure (handle, GTK.GTK_ORIENTATION_HORIZONTAL, -1, minimum, null, null, null);
+		if (width < minimum [0]) OS.swt_fixed_resize (fixedHandle, handle, minimum [0], height);
+	}
 }
 
 @Override
@@ -2737,16 +2756,16 @@ void setText (char [] text) {
 	if ((style & SWT.SINGLE) != 0) {
 		byte[] buffer = Converter.wcsToMbcs(text, true);
 		OS.g_signal_handlers_block_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-		OS.g_signal_handlers_block_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
-		OS.g_signal_handlers_block_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+		OS.g_signal_handlers_block_matched(verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+		OS.g_signal_handlers_block_matched(verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 		if (GTK.GTK4) {
 			GTK.gtk_entry_buffer_set_text(bufferHandle, buffer, -1);
 		} else {
 			GTK3.gtk_entry_set_text(handle, buffer);
 		}
 		OS.g_signal_handlers_unblock_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, CHANGED);
-		OS.g_signal_handlers_unblock_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
-		OS.g_signal_handlers_unblock_matched(handle, OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
+		OS.g_signal_handlers_unblock_matched(verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, DELETE_TEXT);
+		OS.g_signal_handlers_unblock_matched(verifyHandle (), OS.G_SIGNAL_MATCH_DATA, 0, 0, 0, 0, INSERT_TEXT);
 		Arrays.fill(buffer, (byte) 0);
 	} else {
 		byte [] buffer = Converter.wcsToMbcs (text, false);

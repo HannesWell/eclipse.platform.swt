@@ -57,15 +57,20 @@ public abstract class Control extends Widget implements Drawable {
 	static final boolean DISABLE_EMOJI = Boolean.getBoolean("SWT_GTK_INPUT_HINT_NO_EMOJI");
 
 	long fixedHandle;
-	long firstFixedHandle = 0;
 	long keyController;
+	/* GTK4: where the pointer last moved over this control, relative to it */
+	double pointerX, pointerY;
 	long redrawWindow, enableWindow, provider;
 	int drawCount, backgroundAlpha = 255;
-	long dragGesture, zoomGesture, rotateGesture, panGesture;
+	long dragGesture, zoomGesture, rotateGesture;
 	Composite parent;
 	Cursor cursor;
 	Menu menu;
 	Image backgroundImage;
+	Color backgroundColor;
+	int backgroundColorGeneration;
+	/* Time of the last key event the input method of a text control filtered, GTK4 only */
+	int imFilterTime;
 	Font font;
 	Region region;
 	long eventRegion;
@@ -94,6 +99,8 @@ public abstract class Control extends Widget implements Drawable {
 	Point lastInput = new Point(0, 0);
 
 	LinkedList <Event> dragDetectionQueue;
+	/* The first, delayed MouseDown of dragDetectionQueue was sent before a MouseDoubleClick */
+	private boolean dragDetectionMouseDownSent;
 
 	static Callback gestureZoom, gestureRotation, gestureSwipe, gestureBegin, gestureEnd;
 	static {
@@ -293,6 +300,11 @@ void fixFocus (Control focusControl) {
 		if (control.setFocus ()) return;
 	}
 	shell.setSavedFocus (focusControl);
+	/*
+	 * GTK4: can-focus FALSE on the vbox would make every control in the shell unfocusable,
+	 * and the vbox is not focusable, so it could not take the focus anyway.
+	 */
+	if (GTK.GTK4) return;
 	long focusHandle = shell.vboxHandle;
 	GTK.gtk_widget_set_can_focus (focusHandle, true);
 	GTK.gtk_widget_grab_focus (focusHandle);
@@ -326,10 +338,6 @@ long focusHandle () {
 }
 
 long fontHandle () {
-	return handle;
-}
-
-long gestureHandle () {
 	return handle;
 }
 
@@ -435,6 +443,7 @@ private void hookMouseSignals(long eventHandle) {
 		GTK4.gtk_widget_add_controller(eventHandle, clickGesture);
 		OS.g_signal_connect(clickGesture, OS.pressed, display.gesturePressReleaseProc, GESTURE_PRESSED);
 		OS.g_signal_connect(clickGesture, OS.released, display.gesturePressReleaseProc, GESTURE_RELEASED);
+		OS.g_signal_connect(clickGesture, OS.cancel, display.gestureCancelProc, 0);
 
 		long motionController = GTK4.gtk_event_controller_motion_new();
 		GTK.gtk_event_controller_set_propagation_phase(motionController, GTK.GTK_PHASE_TARGET);
@@ -547,11 +556,9 @@ void snapshotToDrawAfterChildren (long handle, long snapshot) {
 long hoverProc (long widget) {
 	int[] x = new int[1], y = new int[1], mask = new int[1];
 	if (GTK.GTK4) {
-		double[] xDouble = new double[1], yDouble = new double[1];
-		display.getPointerPosition(xDouble, yDouble);
-
-		x[0] = (int)xDouble[0];
-		y[0] = (int)yDouble[0];
+		/* The pointer position GDK reports is relative to the surface, not to this control. */
+		x[0] = (int) pointerX;
+		y[0] = (int) pointerY;
 	} else {
 		display.getWindowPointerPosition(0, x, y, mask);
 	}
@@ -880,14 +887,14 @@ Point computeNativeSize (long h, int wHint, int hHint, boolean changed) {
 		int [] natural_size = new int [1];
 		if (wHint == SWT.DEFAULT) {
 			if (GTK.GTK4) {
-				GTK4.gtk_widget_measure(h, GTK.GTK_ORIENTATION_HORIZONTAL, height>0?height:-1, null, natural_size, null, null);
+				GTK4.gtk_widget_measure(h, GTK.GTK_ORIENTATION_HORIZONTAL, measureForSize (h, GTK.GTK_ORIENTATION_VERTICAL, height), null, natural_size, null, null);
 			} else {
 				GTK3.gtk_widget_get_preferred_width_for_height (h, height, null, natural_size);
 			}
 			width = natural_size [0];
 		} else {
 			if (GTK.GTK4) {
-				GTK4.gtk_widget_measure(h, GTK.GTK_ORIENTATION_VERTICAL, width>0?width:-1, null, natural_size, null, null);
+				GTK4.gtk_widget_measure(h, GTK.GTK_ORIENTATION_VERTICAL, measureForSize (h, GTK.GTK_ORIENTATION_HORIZONTAL, width), null, natural_size, null, null);
 			} else {
 				GTK3.gtk_widget_get_preferred_height_for_width (h, width, null, natural_size);
 			}
@@ -895,6 +902,14 @@ Point computeNativeSize (long h, int wHint, int hHint, boolean changed) {
 		}
 	}
 	return new Point(width, height);
+}
+
+/* gtk_widget_measure() warns when forSize is below the widget's minimum in that orientation, and measures for the minimum instead. */
+private static int measureForSize (long h, int orientation, int forSize) {
+	if (forSize <= 0) return -1;
+	int [] minimum_size = new int [1];
+	GTK4.gtk_widget_measure (h, orientation, -1, minimum_size, null, null, null);
+	return Math.max (forSize, minimum_size [0]);
 }
 
 void forceResize () {
@@ -1429,6 +1444,20 @@ public void setRegion (Region region) {
 		}
 		GTK3.gtk_widget_shape_combine_region(topHandle, shape_region);
 		/*
+		 * Wayland has no shaped windows, so the shape only clips the drawing there. Limit the
+		 * input to the region too, like the shape does on X11. Otherwise the window takes the
+		 * pointer outside of the region, e.g. from a Tracker that is following a drag.
+		 */
+		if (OS.isWayland()) {
+			GTK3.gtk_widget_input_shape_combine_region(topHandle, shape_region);
+			/*
+			 * Showing the shell again needs the input region again, see Shell.setVisible().
+			 * Keep a copy, the caller may dispose the region.
+			 */
+			cairoDisposeRegion();
+			cairoCopyRegion(region);
+		}
+		/*
 		 * Bug in GTK: on Wayland, pixels in window outside shape_region
 		 * is black instead of transparent when the widget is fully opaque (i.e. opacity == 1.0)
 		 * This is a hack to force the outside pixels to be transparent on Wayland so that
@@ -1806,17 +1835,14 @@ Point getControlOrigin() {
 	/*
 	 * A popover-backed Shell renders in its own surface positioned (via oldX/oldY) within
 	 * the nearest real top-level window's content. translate_coordinates only yields the
-	 * offset within the popover, so add the placement of each popover-backed ancestor to
-	 * keep display coordinates consistent with that window (e.g. so a sibling popup can be
-	 * laid out next to it via toDisplay, including the javadoc popup parented to the
-	 * content-assist proposal popup).
+	 * offset within the popover, so add its placement to keep display coordinates
+	 * consistent with that window (e.g. so a sibling popup can be laid out next to it via
+	 * toDisplay). oldX/oldY are relative to that window also for a popover nested in
+	 * another one, as all popovers are parented to it, see Shell.positionPopover().
 	 */
-	while (shell.popover) {
+	if (shell.popover) {
 		origin.x += shell.oldX;
 		origin.y += shell.oldY;
-		Shell parentShell = shell.parent != null ? shell.parent.getShell() : null;
-		if (parentShell == null || parentShell == shell) break;
-		shell = parentShell;
 	}
 	return origin;
 }
@@ -2814,6 +2840,20 @@ boolean dragDetect (int x, int y, boolean filter, boolean dragOnTimeout, boolean
 	}
 }
 
+/**
+ * Returns whether the input method of a text control should filter the key
+ * event. It must filter each event once: see Display.imShouldFilterKey.
+ * On GTK4 the time stamp check is kept, as key events there do not go through
+ * Display.eventProc, which ends the dispatch of a GTK3 event.
+ */
+boolean imShouldFilter (long event) {
+	if (!GTK.GTK4) return display.imShouldFilterKey (event);
+	int time = GDK.gdk_event_get_time (event);
+	if (time == imFilterTime) return false;
+	imFilterTime = time;
+	return true;
+}
+
 boolean filterKey (long event) {
 	long imHandle = imHandle ();
 	if (imHandle != 0) {
@@ -3019,10 +3059,6 @@ GdkRGBA getContextColorGdkRGBA () {
 }
 
 GdkRGBA getBgGdkRGBA () {
-	return getContextBackgroundGdkRGBA ();
-}
-
-GdkRGBA getBaseGdkRGBA () {
 	return getContextBackgroundGdkRGBA ();
 }
 
@@ -3438,6 +3474,7 @@ void gtk_style_context_get_border (long context, int state, GtkBorder padding) {
 @Override
 int gtk_gesture_press_event (long gesture, int n_press, double x, double y, long event) {
 	mouseDown = true;
+	Shell shell = _getShell ();
 
 	int eventButton = GDK.gdk_button_event_get_button(event);
 	int eventTime = GDK.gdk_event_get_time(event);
@@ -3462,18 +3499,15 @@ int gtk_gesture_press_event (long gesture, int n_press, double x, double y, long
 			}
 		}
 	} else if (n_press >= 2) {
-		boolean cancelled = sendMouseEvent(SWT.MouseDoubleClick, eventButton, n_press, 0, false, eventTime, x, y, false, eventState);
-
-		//Issue 344, DoubleClick event currently unsupported below sendMouseEvent(). Until DoubleClickSupport is
-		//added this will catch failed events and try MouseDown instead.
-		if (cancelled) {
-			cancelled = sendMouseEvent(SWT.MouseDown, eventButton, n_press, 0, false, eventTime, x, y, false, eventState);
-		}
-
-		if (!cancelled) {
-			result = GTK4.GTK_EVENT_SEQUENCE_CLAIMED;
+		// Like GTK3, send the MouseDown of the second press before the MouseDoubleClick
+		// and no MouseDoubleClick for the third press
+		sendMouseEvent(SWT.MouseDown, eventButton, n_press, 0, false, eventTime, x, y, false, eventState);
+		if (n_press == 2) {
+			sendMouseEvent(SWT.MouseDoubleClick, eventButton, n_press, 0, false, eventTime, x, y, false, eventState);
 		}
 	}
+	// Like GTK3, a click activates the control also when it does not take the focus
+	if (!shell.isDisposed ()) shell.setActiveControl (this, SWT.MouseDown);
 	return result;
 }
 
@@ -3665,12 +3699,14 @@ void gtk4_enter_event(long controller, double x, double y, long event) {
 	long toolHandle = handle;
 	GTK.gtk_widget_set_tooltip_text (toolHandle, buffer);
 
+	pointerX = x;
+	pointerY = y;
 	if (display.currentControl == this) return;
 
 	// Disconnect previous current Control and send MouseExit event to it
 	if (display.currentControl != null && !display.currentControl.isDisposed()) {
 		display.removeMouseHoverTimeout(display.currentControl.handle);
-		display.currentControl.sendMouseEvent(SWT.MouseExit, 0, 0, x, y, false, 0);
+		display.currentControl.sendMouseEvent(SWT.MouseExit, 0, 0, display.currentControl.pointerX, display.currentControl.pointerY, false, 0);
 	}
 
 	// Set display's current control and send MouseEnter event
@@ -3899,8 +3935,12 @@ long gtk_draw (long widget, long cairo) {
 		}
 	}
 	if ((state & OBSCURED) != 0) return 0;
-	GdkRectangle rect = new GdkRectangle ();
-	GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	boolean hooksPaint = hooksPaint ();
+	GdkRectangle rect = null;
+	if (hooksPaint) {
+		rect = new GdkRectangle ();
+		GDK.gdk_cairo_get_clip_rectangle (cairo, rect);
+	}
 	/*
 	 * Modify the drawing of the widget with cairo_clip.
 	 * Doesn't modify input handling at this time.
@@ -3909,7 +3949,7 @@ long gtk_draw (long widget, long cairo) {
 	if (drawRegion) {
 		cairoClipRegion(cairo);
 	}
-	if (!hooksPaint ()) return 0;
+	if (!hooksPaint) return 0;
 	Event event = new Event ();
 	event.count = 1;
 	Rectangle eventBounds = new Rectangle (rect.x, rect.y, rect.width, rect.height);
@@ -3942,19 +3982,7 @@ long gtk_focus (long widget, long directionType) {
 @Override
 long gtk_focus_in_event (long widget, long event) {
 	// widget could be disposed at this point
-	if (handle != 0) {
-		Control oldControl = display.imControl;
-		if (oldControl != this)  {
-			if (oldControl != null && !oldControl.isDisposed ()) {
-				long oldIMHandle = oldControl.imHandle ();
-				if (oldIMHandle != 0) GTK.gtk_im_context_reset (oldIMHandle);
-			}
-		}
-		if (hooks (SWT.KeyDown) || hooks (SWT.KeyUp)) {
-			long imHandle = imHandle ();
-			if (imHandle != 0) GTK.gtk_im_context_focus_in (imHandle);
-		}
-	}
+	if (handle != 0) imFocusIn ();
 	return 0;
 }
 
@@ -3962,6 +3990,7 @@ long gtk_focus_in_event (long widget, long event) {
 void gtk4_focus_enter_event(long controller, long event) {
 	super.gtk4_focus_enter_event(controller, event);
 
+	imFocusIn ();
 	sendFocusEvent(SWT.FocusIn);
 }
 
@@ -3969,17 +3998,15 @@ void gtk4_focus_enter_event(long controller, long event) {
 void gtk4_focus_window_event(long handle, long event) {
 	super.gtk4_focus_window_event(handle, event);
 
-	if(firstFixedHandle == 0) {
-		long child = handle;
-		//3rd child of shell will be SWTFixed
-		for(int i = 0; i<3; i++) {
-			child = GTK4.gtk_widget_get_first_child(child);
-		}
-		firstFixedHandle = child != 0 ? child:0;
-	}
-
-	if(firstFixedHandle !=0 && GTK.gtk_widget_has_focus(firstFixedHandle)) {
-		if(event == SWT.FocusIn)sendFocusEvent(SWT.FocusIn);
+	// Send the focus event when the receiver's focusable client-area SwtFixed
+	// (this.handle) holds the keyboard focus. Reference it directly rather than walking
+	// a fixed number of first-children from the window: that depth assumption is
+	// fragile, follows only first-children (so with a menu bar it reached the first menu
+	// bar item, not the content fixed), and a cached child handle would dangle once that
+	// widget was destroyed - the next window-active event then called
+	// gtk_widget_has_focus on freed memory (SIGSEGV).
+	if (this.handle != 0 && GTK.gtk_widget_has_focus(this.handle)) {
+		if (event == SWT.FocusIn) sendFocusEvent(SWT.FocusIn);
 		else sendFocusEvent(SWT.FocusOut);
 	}
 }
@@ -3987,14 +4014,7 @@ void gtk4_focus_window_event(long handle, long event) {
 @Override
 long gtk_focus_out_event (long widget, long event) {
 	// widget could be disposed at this point
-	if (handle != 0) {
-		if (hooks (SWT.KeyDown) || hooks (SWT.KeyUp)) {
-			long imHandle = imHandle ();
-			if (imHandle != 0) {
-				GTK.gtk_im_context_focus_out (imHandle);
-			}
-		}
-	}
+	if (handle != 0) imFocusOut ();
 	return 0;
 }
 
@@ -4002,6 +4022,7 @@ long gtk_focus_out_event (long widget, long event) {
 void gtk4_focus_leave_event(long controller, long event) {
 	super.gtk4_focus_leave_event(controller, event);
 
+	imFocusOut ();
 	sendFocusEvent(SWT.FocusOut);
 }
 
@@ -4081,7 +4102,8 @@ void gtk4_leave_event(long controller, long event) {
 	display.removeMouseHoverTimeout(handle);
 
 	if (sendLeaveNotify() || display.getCursorControl() == null) {
-		sendMouseEvent(SWT.MouseExit, 0, 0, 0, 0, false, 0);
+		/* GtkEventControllerMotion::leave has no coordinates */
+		sendMouseEvent(SWT.MouseExit, 0, 0, pointerX, pointerY, false, 0);
 		display.currentControl = null;
 	}
 }
@@ -4145,6 +4167,8 @@ long gtk_mnemonic_activate (long widget, long arg1) {
 
 @Override
 void gtk4_motion_event(long controller, double x, double y, long event) {
+	pointerX = x;
+	pointerY = y;
 	if (this == display.currentControl && (hooks(SWT.MouseHover) || filters(SWT.MouseHover))) {
 		display.addMouseHoverTimeout(handle);
 	}
@@ -4156,12 +4180,7 @@ void gtk4_motion_event(long controller, double x, double y, long event) {
 	if (this != display.currentControl) {
 		if (display.currentControl != null && !display.currentControl.isDisposed()) {
 			display.removeMouseHoverTimeout(display.currentControl.handle);
-			/*
-			 *  Note: for GTK4, the call to display.map function was removed due to the
-			 *  inability to get the origin of surfaces. Testing needs to be done to see if
-			 *  the x, y, coordinates suffice.
-			 */
-			display.currentControl.sendMouseEvent(SWT.MouseExit, 0, time, x, y, isHint, state);
+			display.currentControl.sendMouseEvent(SWT.MouseExit, 0, time, display.currentControl.pointerX, display.currentControl.pointerY, isHint, state);
 		}
 		if (!isDisposed()) {
 			display.currentControl = this;
@@ -4452,6 +4471,27 @@ public long internal_new_GC (GCData data) {
 
 long imHandle () {
 	return 0;
+}
+
+void imFocusIn () {
+	Control oldControl = display.imControl;
+	if (oldControl != this)  {
+		if (oldControl != null && !oldControl.isDisposed ()) {
+			long oldIMHandle = oldControl.imHandle ();
+			if (oldIMHandle != 0) GTK.gtk_im_context_reset (oldIMHandle);
+		}
+	}
+	if (hooks (SWT.KeyDown) || hooks (SWT.KeyUp)) {
+		long imHandle = imHandle ();
+		if (imHandle != 0) GTK.gtk_im_context_focus_in (imHandle);
+	}
+}
+
+void imFocusOut () {
+	if (hooks (SWT.KeyDown) || hooks (SWT.KeyUp)) {
+		long imHandle = imHandle ();
+		if (imHandle != 0) GTK.gtk_im_context_focus_out (imHandle);
+	}
 }
 
 /**
@@ -4786,12 +4826,16 @@ void releaseWidget () {
 	if (hadFocus) fixFocus (this);
 	if (display.currentControl == this) display.currentControl = null;
 	display.removeMouseHoverTimeout (handle);
-	if (!GTK.GTK4) {
-		long imHandle = imHandle ();
-		if (imHandle != 0 && GTK.GTK_IS_IM_CONTEXT(imHandle)) {
-			GTK.gtk_im_context_reset (imHandle);
+	long imHandle = imHandle ();
+	if (imHandle != 0 && GTK.GTK_IS_IM_CONTEXT(imHandle)) {
+		GTK.gtk_im_context_reset (imHandle);
+		if (GTK.GTK4) {
+			GTK4.gtk_im_context_set_client_widget (imHandle, 0);
+		} else {
 			GTK.gtk_im_context_set_client_window (imHandle, 0);
 		}
+	}
+	if (!GTK.GTK4) {
 		if (enableWindow != 0) {
 			GDK.gdk_window_set_user_data (enableWindow, 0);
 			GDK.gdk_window_destroy (enableWindow);
@@ -4864,13 +4908,14 @@ void flushQueueOnDnd() {
 	// to determine DnD threshold.
 	// This is to preserve backwards Cocoa/Win32 compatibility.
 	Event mouseDownEvent = dragDetectionQueue.getFirst();
-	mouseDownEvent.data = null;
 	dragDetectionQueue = null;
+	if (dragDetectionMouseDownSent) return;
+	mouseDownEvent.data = null;
 	sendEvent(SWT.MouseDown, mouseDownEvent);
 }
 
 boolean sendDragEvent (int button, int stateMask, int x, int y, boolean isStateMask) {
-	if (OS.isWayland() && dragDetectionQueue != null) {
+	if (dragDetectionQueue != null && OS.isWayland()) {
 		// Flush events used to detect drag&drop just before sending `DragDetect` event.
 		// This is to maintain the same order of events as on other platforms.
 		flushQueueOnDnd();
@@ -5018,7 +5063,7 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * event, similar to the way the caching logic does it when receiving a
 		 * MouseMove event. See bug 529126.
 		 */
-		if (OS.isWayland() && dragDetectionQueue != null) {
+		if (dragDetectionQueue != null && OS.isWayland()) {
 			/*
 			 * The first event in the queue will always be a MouseDown, as
 			 * the queue is only ever created if a MouseDown event is being cached.
@@ -5029,7 +5074,7 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 			if (type == SWT.MouseUp && dragDetectionQueue.size() == 1) {
 				Event mouseDownEvent = dragDetectionQueue.getFirst();
 				dragDetectionQueue = null;
-				sendOrPost(SWT.MouseDown, mouseDownEvent);
+				if (!dragDetectionMouseDownSent) sendOrPost(SWT.MouseDown, mouseDownEvent);
 			}
 		}
 		/*
@@ -5038,9 +5083,9 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 		 * hook these events. Without them queued a control with only a DragSource never detects
 		 * the drag (issue #1145).
 		 */
-		boolean waylandDragDetect = OS.isWayland()
-				&& ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
-						|| dragDetectionQueue != null);
+		boolean waylandDragDetect = ((type == SWT.MouseDown && button == 1 && (this.state & DRAG_DETECT) != 0 && wantDragDropDetection ())
+				|| dragDetectionQueue != null)
+				&& OS.isWayland();
 		if (!waylandDragDetect) return true;
 	}
 	Event event = new Event ();
@@ -5095,6 +5140,7 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 				// Delay MouseDown
 				dragDetectionQueue = new LinkedList<>();
 				dragDetectionQueue.add(event);
+				dragDetectionMouseDownSent = false;
 				return true; // event never canceled as not yet sent.
 			}
 		} else {
@@ -5112,17 +5158,29 @@ boolean sendMouseEvent (int type, int button, int count, int detail, boolean sen
 						return true;
 					}
 					break;
+				case SWT.MouseDoubleClick:
+					// Send the delayed MouseDown of the same press before the MouseDoubleClick.
+					// The queue stays for the drag detection of this press.
+					if (!dragDetectionMouseDownSent) {
+						dragDetectionMouseDownSent = true;
+						sendOrPost(SWT.MouseDown, dragDetectionQueue.getFirst());
+					}
+					break;
 				case SWT.MouseUp:
 					// Case where mouse up was released before DnD threshold was hit.
 					mouseDown = false;
+					Event queuedMouseDown = dragDetectionQueue.removeFirst();
 					// Decide if we should send or post the queued up MouseDown and MouseMovement events.
 					// If mouseUp is send, then send all. If mouseUp is post, then decide based on previous
 					// send flag.
-					boolean sendOrPostAll = send ? true : (Boolean) dragDetectionQueue.getFirst().data;
+					boolean sendOrPostAll = send || (!dragDetectionMouseDownSent && (Boolean) queuedMouseDown.data);
 					dragDetectionQueue.forEach(queuedEvent -> queuedEvent.data = Boolean.valueOf(sendOrPostAll));
 
 					// Flush queued up MouseDown/MouseMotion events, so they are triggered before MouseUp
-					sendOrPost(SWT.MouseDown, dragDetectionQueue.removeFirst());
+					if (!dragDetectionMouseDownSent) {
+						queuedMouseDown.data = Boolean.valueOf(sendOrPostAll);
+						sendOrPost(SWT.MouseDown, queuedMouseDown);
+					}
 					dragDetectionQueue.forEach(queuedEvent -> sendOrPost(SWT.MouseMove, queuedEvent));
 					dragDetectionQueue = null;
 				}
@@ -5226,6 +5284,8 @@ private void _setBackground (Color color) {
 	if (color != null && color.isDisposed ()) {
 		error(SWT.ERROR_INVALID_ARGUMENT);
 	}
+	if (color != null && color.equals (backgroundColor) && backgroundAlpha == color.getAlpha ()
+			&& backgroundColorGeneration == display.systemColorsGeneration) return;
 	GdkRGBA rgba = null;
 	if (color != null) {
 		rgba = color.handle;
@@ -5236,6 +5296,8 @@ private void _setBackground (Color color) {
 	} else {
 		state |= BACKGROUND;
 	}
+	backgroundColor = color;
+	backgroundColorGeneration = display.systemColorsGeneration;
 	setBackgroundGdkRGBA (rgba);
 	redrawChildren ();
 }
@@ -5675,10 +5737,6 @@ private void setDragGesture() {
 	return;
 }
 
-//private void setPanGesture () {
-///* TODO: Panning gesture requires a GtkOrientation object. Need to discuss what orientation should be default. */
-//}
-
 private void setRotateGesture() {
 	if (GTK.GTK4) {
 		rotateGesture = GTK4.gtk_gesture_rotate_new();
@@ -5912,18 +5970,30 @@ public boolean setParent (Composite parent) {
 	* Restore the original widget size since GTK does not keep it.
 	*/
 	resizeHandle(width, height);
-	/*
-	* Cause a size allocation this widget's topHandle.  Note that
-	* all calls to gtk_widget_size_allocate() must be preceded by
-	* a call to gtk_widget_size_request().
-	*/
-	GtkRequisition requisition = new GtkRequisition ();
-	gtk_widget_get_preferred_size (topHandle, requisition);
-	allocation.x = x;
-	allocation.y = y;
-	allocation.width = width;
-	allocation.height = height;
-	gtk_widget_size_allocate(topHandle, allocation, -1);
+	if (GTK.GTK4 && (state & (ZERO_WIDTH | ZERO_HEIGHT)) != 0) {
+		/*
+		* GTK4 widgets are created visible, so a control that was never
+		* given a size is still shown. Allocating it at its zero size makes
+		* GTK warn about the negative size left for its content, and so
+		* does the new parent's next allocation. Hide it instead, as
+		* setBounds() does for zero-sized controls; setBounds() shows it
+		* again once it gets a real size.
+		*/
+		gtk_widget_hide(topHandle);
+	} else {
+		/*
+		* Cause a size allocation this widget's topHandle.  Note that
+		* all calls to gtk_widget_size_allocate() must be preceded by
+		* a call to gtk_widget_size_request().
+		*/
+		GtkRequisition requisition = new GtkRequisition ();
+		gtk_widget_get_preferred_size (topHandle, requisition);
+		allocation.x = x;
+		allocation.y = y;
+		allocation.width = width;
+		allocation.height = height;
+		gtk_widget_size_allocate(topHandle, allocation, -1);
+	}
 	this.parent = parent;
 	setZOrder (null, false, true);
 	reskin (SWT.ALL);
@@ -6345,16 +6415,26 @@ boolean showMenu (int x, int y, int detail) {
 		if (menu != null && !menu.isDisposed ()) {
 			if (GTK.GTK4) {
 
+				/*
+				 * Parent the popover to the top handle: GtkTreeView keeps its header buttons'
+				 * CSS nodes under a node of its own, so gtk_widget_set_parent on it fails the
+				 * gtk_css_node_insert_after assertion. The location is relative to the
+				 * event handle, which the click gesture is attached to.
+				 */
+				long menuParent = topHandle ();
+				long eventHandle = eventHandle ();
+				double [] menuX = new double [] {x}, menuY = new double [] {y};
+				if (menuParent != eventHandle) GTK4.gtk_widget_translate_coordinates (eventHandle, menuParent, x, y, menuX, menuY);
 				long temp = 0;
 				if (GTK.gtk_widget_get_parent(menu.handle) != 0) {
 					temp = OS.g_object_ref(menu.handle);
 					GTK.gtk_widget_unparent(menu.handle);
 				}
-				GTK.gtk_widget_set_parent(menu.handle, this.handle);
+				GTK.gtk_widget_set_parent(menu.handle, menuParent);
 				if (temp != 0) OS.g_object_unref(temp);
 
 
-				menu.setLocation(x, y);
+				menu.setLocation((int) menuX [0], (int) menuY [0]);
 				menu.setVisible(true);
 
 				return true;
@@ -6391,18 +6471,11 @@ void showWidget () {
 }
 
 void sort (int [] items) {
-	/* Shell Sort from K&R, pg 108 */
-	int length = items.length;
-	for (int gap=length/2; gap>0; gap/=2) {
-		for (int i=gap; i<length; i++) {
-			for (int j=i-gap; j>=0; j-=gap) {
-				if (items [j] <= items [j + gap]) {
-					int swap = items [j];
-					items [j] = items [j + gap];
-					items [j + gap] = swap;
-				}
-			}
-		}
+	Arrays.sort (items);
+	for (int i = 0, j = items.length - 1; i < j; i++, j--) {
+		int swap = items [i];
+		items [i] = items [j];
+		items [j] = swap;
 	}
 }
 
@@ -6934,13 +7007,10 @@ Point getSurfaceOrigin () {
 	Shell shell = getShell();
 	boolean success = GTK4.gtk_widget_translate_coordinates(widgetHandle, shell.shellHandle, 0, 0, originX, originY);
 	Point origin = success ? new Point((int)originX[0], (int)originY[0]) : new Point(0, 0);
-	/* See getControlOrigin(): account for the placement of each popover-backed ancestor. */
-	while (shell.popover) {
+	/* See getControlOrigin(): account for the placement of a popover-backed shell. */
+	if (shell.popover) {
 		origin.x += shell.oldX;
 		origin.y += shell.oldY;
-		Shell parentShell = shell.parent != null ? shell.parent.getShell() : null;
-		if (parentShell == null || parentShell == shell) break;
-		shell = parentShell;
 	}
 	return origin;
 }

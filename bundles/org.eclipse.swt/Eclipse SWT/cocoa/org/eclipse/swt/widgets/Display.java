@@ -139,6 +139,8 @@ public class Display extends Device implements Executor {
 	Consumer<RuntimeException> runtimeExceptionHandler = DefaultExceptionHandler.RUNTIME_EXCEPTION_HANDLER;
 	Consumer<Error> errorHandler = DefaultExceptionHandler.RUNTIME_ERROR_HANDLER;
 	Thread thread;
+	/* buttons pressed by post, which NSEvent.pressedMouseButtons may report late */
+	int postedButtons;
 	boolean allowTimers = true, runAsyncMessages = true;
 
 	/* AWT Invoke Later */
@@ -161,6 +163,7 @@ public class Display extends Device implements Executor {
 
 	/* Fonts */
 	boolean smallFonts;
+	Map<Long, Font> defaultFonts = new HashMap<>();
 	NSFont buttonFont, popUpButtonFont, textFieldFont, secureTextFieldFont;
 	NSFont searchFieldFont, comboBoxFont, sliderFont, scrollerFont;
 	NSFont textViewFont, tableViewFont, outlineViewFont, datePickerFont;
@@ -2037,7 +2040,8 @@ double [] getWidgetColorRGB (int id) {
 
 double [] getNSColorRGB (NSColor color) {
 	if (color == null) return null;
-	NSColorSpace colorSpace = color.colorSpace();
+	// colorSpace throws for catalog and pattern colors
+	NSColorSpace colorSpace = color.type() == OS.NSColorTypeComponentBased ? color.colorSpace() : null;
 	if (colorSpace == null || colorSpace.colorSpaceModel() != OS.NSColorSpaceModelRGB) {
 		color = color.colorUsingColorSpaceName(OS.NSDeviceRGBColorSpace);
 	}
@@ -3245,6 +3249,17 @@ void initClasses () {
 	OS.objc_registerClassPair(cls);
 }
 
+Font getDefaultFont (NSFont nsFont) {
+	Font font = defaultFonts.get (nsFont.id);
+	// recreate if application code disposed the shared instance it got from getFont()
+	if (font == null || font.isDisposed ()) {
+		nsFont.retain ();
+		font = Font.cocoa_new (this, nsFont);
+		defaultFonts.put (nsFont.id, font);
+	}
+	return font;
+}
+
 NSFont getFont (long cls, long sel) {
 	long widget = OS.objc_msgSend (OS.objc_msgSend (cls, OS.sel_alloc), OS.sel_initWithFrame_, new NSRect());
 	long font = 0;
@@ -3520,6 +3535,17 @@ static long getCurrentKeyLayout () {
  * @since 3.0
  */
 public boolean post(Event event) {
+	long keyLayout = 0;
+	if (event != null && !isDisposed () && (event.type == SWT.KeyDown || event.type == SWT.KeyUp) && Display.untranslateKey (event.keyCode) == 0) {
+		// the Text Input Sources API asserts that it runs on the main queue and stops the process otherwise
+		if (thread == Thread.currentThread ()) {
+			keyLayout = getCurrentKeyLayout ();
+		} else {
+			long [] layout = new long [1];
+			syncExec (() -> layout [0] = getCurrentKeyLayout ());
+			keyLayout = layout [0];
+		}
+	}
 	synchronized (Device.class) {
 		if (isDisposed ()) error (SWT.ERROR_DEVICE_DISPOSED);
 		if (event == null) error (SWT.ERROR_NULL_ARGUMENT);
@@ -3534,7 +3560,6 @@ public boolean post(Event event) {
 			case SWT.KeyUp: {
 				short vKey = (short)Display.untranslateKey (event.keyCode);
 				if (vKey == 0) {
-					long keyLayout = getCurrentKeyLayout ();
 					if (keyLayout == 0) return false;
 					int maxStringLength = 256;
 					vKey = -1;
@@ -3570,6 +3595,7 @@ public boolean post(Event event) {
 				}
 
 				if (vKey != -1) {
+					if (!isFnKey(vKey)) clearLatchedFn(eventSource);
 					eventRef = OS.CGEventCreateKeyboardEvent(eventSource, vKey, type == SWT.KeyDown);
 				}
 				break;
@@ -3582,7 +3608,19 @@ public boolean post(Event event) {
 				if (type == SWT.MouseMove) {
 					mouseCursorPosition.x = event.x;
 					mouseCursorPosition.y = event.y;
-					eventRef = OS.CGEventCreateMouseEvent(eventSource, OS.kCGEventMouseMoved, mouseCursorPosition, 0);
+					// a move with a pressed button is a drag, otherwise the application sees no drag at all
+					long pressed = NSEvent.pressedMouseButtons() | postedButtons;
+					int moveType = OS.kCGEventMouseMoved, moveButton = 0;
+					if ((pressed & 1) != 0) {
+						moveType = OS.kCGEventLeftMouseDragged;
+					} else if ((pressed & 2) != 0) {
+						moveType = OS.kCGEventRightMouseDragged;
+						moveButton = 1;
+					} else if (pressed != 0) {
+						moveType = OS.kCGEventOtherMouseDragged;
+						moveButton = Long.numberOfTrailingZeros(pressed);
+					}
+					eventRef = OS.CGEventCreateMouseEvent(eventSource, moveType, mouseCursorPosition, moveButton);
 				} else {
 					NSPoint nsCursorPosition = NSEvent.mouseLocation();
 					NSRect primaryFrame = getPrimaryFrame();
@@ -3610,6 +3648,7 @@ public boolean post(Event event) {
 					};
 					if (cgButton >= 0) {
 						eventRef = OS.CGEventCreateMouseEvent(eventSource, eventType, mouseCursorPosition, cgButton);
+						if (event.type == SWT.MouseDown) postedButtons |= 1 << cgButton; else postedButtons &= ~(1 << cgButton);
 					}
 				}
 				break;
@@ -3634,6 +3673,36 @@ public boolean post(Event event) {
 		if (eventSource != 0) OS.CFRelease(eventSource);
 		return returnValue;
 	}
+}
+
+/*
+ * A posted arrow, function or navigation key leaves fn set in the HID system state, so later posted letters
+ * arrive as fn+letter, which macOS takes as system shortcuts (fn+M, fn+C) that swallow the following keys.
+ * Posting an fn key-up clears it; the state updates asynchronously, so wait until fn is gone before creating
+ * the event. +[NSEvent modifierFlags] reads the flags without Text Input Sources, so this works on any thread.
+ */
+static void clearLatchedFn (long eventSource) {
+	for (int i = 0; i < 50 && (OS.objc_msgSend (OS.class_NSEvent, OS.sel_modifierFlags) & 0x800000 /* NSEventModifierFlagFunction */) != 0; i++) {
+		if (i == 0) {
+			long fnUp = OS.CGEventCreateKeyboardEvent (eventSource, (short) 63 /* kVK_Function */, false);
+			if (fnUp == 0) break;
+			OS.CGEventPost (OS.kCGHIDEventTap, fnUp);
+			OS.CFRelease (fnUp);
+		}
+		try {
+			Thread.sleep (1);
+		} catch (InterruptedException e) {
+			Thread.currentThread ().interrupt ();
+		}
+	}
+}
+
+/** Whether the key carries the fn flag itself: arrow, function and navigation keys. */
+static boolean isFnKey (short vKey) {
+	return switch (vKey) {
+		case 64, 79, 80, 96, 97, 98, 99, 100, 101, 103, 105, 106, 107, 109, 111, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126 -> true;
+		default -> false;
+	};
 }
 
 void postEvent (Event event) {
@@ -4155,6 +4224,8 @@ void releaseDisplay () {
 	cursors = null;
 
 	/* Release default fonts */
+	for (Font font : defaultFonts.values ()) font.dispose ();
+	defaultFonts.clear ();
 	if (buttonFont != null) buttonFont.release ();
 	if (popUpButtonFont != null) popUpButtonFont.release ();
 	if (textFieldFont != null) textFieldFont.release ();
